@@ -491,6 +491,11 @@ local function titlebars()
         -- default/hypr/window-snap.lua.
         snap_command = [[hyprctl eval 'o.window_snap_to("%WINDOW%", "%ZONE%", "%MONITOR%")']],
         snap_color = (colors.foreground:gsub("^rgb%((%x+)%)$", "rgba(%140)")),
+        -- An app's own minimize and maximize buttons do what the titlebar's do.
+        -- Hyprland has no minimize of its own, and windows.lua suppresses apps
+        -- maximizing themselves for the sake of tiling.
+        minimize_command = "omarchy-hyprland-window-minimize %WINDOW%",
+        maximize_command = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"%ACTION%\", " .. window .. " })'",
       },
     },
   })
