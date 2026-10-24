@@ -75,6 +75,8 @@ local function floating_workspace(id)
   return default_mode == "floating"
 end
 
+M.floating = floating_workspace
+
 local function anything_floats()
   if default_mode == "floating" then
     return true
@@ -485,6 +487,10 @@ local function titlebars()
         icon_on_hover = false,
         inactive_button_color = colors.titlebar,
         on_double_click = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", " .. window .. " })'",
+        -- A window dragged to a monitor's edge or corner snaps there; see
+        -- default/hypr/window-snap.lua.
+        snap_command = [[hyprctl eval 'o.window_snap_to("%WINDOW%", "%ZONE%", "%MONITOR%")']],
+        snap_color = (colors.foreground:gsub("^rgb%((%x+)%)$", "rgba(%140)")),
       },
     },
   })

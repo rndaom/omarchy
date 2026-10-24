@@ -14,10 +14,11 @@ o.bind("SUPER + Home", "Restore window width", "omarchy-hyprland-window-width re
 o.bind("SUPER + L", "Cycle workspace layout", "omarchy-hyprland-workspace-layout-toggle")
 o.bind("SUPER + ALT + L", "Cycle workspace layout back", "omarchy-hyprland-workspace-layout-toggle back")
 
-o.bind("SUPER + LEFT", "Focus on left window", hl.dsp.focus({ direction = "l" }))
-o.bind("SUPER + RIGHT", "Focus on right window", hl.dsp.focus({ direction = "r" }))
-o.bind("SUPER + UP", "Focus on above window", hl.dsp.focus({ direction = "u" }))
-o.bind("SUPER + DOWN", "Focus on below window", hl.dsp.focus({ direction = "d" }))
+-- On a floating workspace the arrows snap the window instead; see default/hypr/window-snap.lua.
+o.bind("SUPER + LEFT", "Focus on left window, or snap it left", o.window_snap("l"))
+o.bind("SUPER + RIGHT", "Focus on right window, or snap it right", o.window_snap("r"))
+o.bind("SUPER + UP", "Focus on above window, or maximize it", o.window_snap("u"))
+o.bind("SUPER + DOWN", "Focus on below window, or restore it", o.window_snap("d"))
 
 -- Each monitor has workspaces 1-10 of its own; see default/hypr/monitor-workspaces.lua.
 for workspace = 1, 10 do
