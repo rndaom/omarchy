@@ -547,6 +547,13 @@ local function theme_colors()
   }
 end
 
+-- Whether the loaded plugin has an option. The packaged plugin can be older than
+-- this config, so options it may not have yet are only set once it reports them.
+local function titlebars_option(name)
+  local ok, value = pcall(hl.get_config, "plugin.hyprbars." .. name)
+  return ok and value ~= nil
+end
+
 -- Titlebars come from omarchy-hyprland-titlebars, loaded only while something
 -- floats. Hyprland keeps a plugin loaded after the config stops asking for it,
 -- but resets its options, and the plugin draws nothing until enabled here.
@@ -589,13 +596,22 @@ local function titlebars()
         icon_on_hover = false,
         inactive_button_color = colors.titlebar,
         on_double_click = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", " .. window .. " })'",
-        -- A window dragged to a monitor's edge or corner snaps there; see
-        -- default/hypr/window-snap.lua.
-        snap_command = [[hyprctl eval 'o.window_snap_to("%WINDOW%", "%ZONE%", "%MONITOR%")']],
-        snap_color = (colors.foreground:gsub("^rgb%((%x+)%)$", "rgba(%140)")),
       },
     },
   })
+
+  -- A window dragged to a monitor's edge or corner snaps there; see
+  -- default/hypr/window-snap.lua.
+  if titlebars_option("snap_command") then
+    hl.config({
+      plugin = {
+        hyprbars = {
+          snap_command = [[hyprctl eval 'o.window_snap_to("%WINDOW%", "%ZONE%", "%MONITOR%")']],
+          snap_color = (colors.foreground:gsub("^rgb%((%x+)%)$", "rgba(%140)")),
+        },
+      },
+    })
+  end
 
   for _, button in ipairs({
     { icon = "×", action = "hyprctl dispatch 'hl.dsp.window.close({ " .. window .. " })'" },
