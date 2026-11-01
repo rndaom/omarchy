@@ -706,10 +706,23 @@ assert(index_of(maximized) < index_of(browser) and index_of(browser) < index_of(
   "putting the windows drawn over the maximized one back above it reordered them")
 table.remove(stack, index_of(editor))
 
--- A true fullscreen window clicked keeps the browser over it as it is.
+-- A fullscreen game switched back to covers the browser switched to from it,
+-- which would otherwise stay drawn over the game and pass its clicks through.
+-- The game's own dialog stays over it, and the game asking for focus back,
+-- as a game does after the user leaves it, hides nothing.
 maximized.fullscreen = 2
+maximized.pid = 7
+local game_dialog = window("0xD")
+game_dialog.pid = 7
+asks_for_focus(browser)
+asks_for_focus(maximized)
+assert(browser.allowed_over_fullscreen, "a fullscreen game asking for focus hid the browser over it")
 click(maximized)
-assert(browser.allowed_over_fullscreen, "a click on a true fullscreen window restacked the windows over it")
+assert(not browser.allowed_over_fullscreen, "the browser stayed drawn over the fullscreen game switched back to")
+assert(game_dialog.allowed_over_fullscreen, "the game's own dialog was hidden behind it")
+assert(stack[#stack] == game_dialog, "the game's own dialog was not left on top")
+table.remove(stack, index_of(game_dialog))
+maximized.pid = nil
 
 -- The dock bringing forward the maximized window that has the focus already,
 -- which Hyprland reports nothing for, still brings it in front of the browser.
