@@ -727,6 +727,7 @@ game_dialog.pid = 7
 asks_for_focus(browser)
 asks_for_focus(maximized)
 assert(browser.allowed_over_fullscreen, "a fullscreen game asking for focus hid the browser over it")
+assert(index_of(browser) > index_of(maximized), "a click on the browser went to the fullscreen game that asked for focus")
 click(maximized)
 assert(not browser.allowed_over_fullscreen, "the browser stayed drawn over the fullscreen game switched back to")
 assert(game_dialog.allowed_over_fullscreen, "the game's own dialog was hidden behind it")

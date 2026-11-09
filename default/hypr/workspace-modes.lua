@@ -454,8 +454,12 @@ local function on_active(window)
       else
         bring_forward(window)
       end
-    elseif fullscreen_on_floating_workspace(window) and not asked then
-      cover(window)
+    elseif fullscreen_on_floating_workspace(window) then
+      if asked then
+        keep_over(window)
+      else
+        cover(window)
+      end
     end
   end, { type = "oneshot", timeout = 1 })
 end
