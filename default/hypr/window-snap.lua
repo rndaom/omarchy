@@ -311,6 +311,29 @@ function M.snap(direction)
   return fn
 end
 
+-- A window dropped in place is the one the user is working with, so it ends up
+-- in front with the focus, as on Windows. Hyprland raised it when the drag
+-- began, but a window it maximizes is drawn under every floating window let
+-- over it, and focus may have followed the pointer onto another window on the
+-- way. The snap lands first; workspace-modes.lua puts a maximized window in
+-- front of the rest when it has o.bring_forward.
+local function bring_to_front(address)
+  hl.timer(function()
+    local window = hl.get_window("address:" .. address)
+    if not window then
+      return
+    end
+
+    if (window.fullscreen or 0) == 1 and o.bring_forward then
+      o.bring_forward(address)
+    else
+      hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = "address:" .. address }))
+    end
+
+    hl.dispatch(hl.dsp.focus({ window = "address:" .. address }))
+  end, { type = "oneshot", timeout = 1 })
+end
+
 local ZONES = {
   left = { -1, 0 },
   right = { 1, 0 },
@@ -382,6 +405,8 @@ function M.snap_to(address, zone, monitor_name)
   else
     snap(window, { action = "snap", h = ZONES[zone][1], v = ZONES[zone][2] }, monitor)
   end
+
+  bring_to_front(window.address)
 end
 
 o.window_snap = M.snap

@@ -17,6 +17,7 @@ cat >"$tmpdir/fake.lua" <<'LUA'
 package.path = os.getenv("ROOT") .. "/?.lua;" .. package.path
 
 dispatched = {}
+timers = {}
 active = nil
 floating_ids = { [1] = true }
 
@@ -29,8 +30,9 @@ o = { bind_expressions = {} }
 hl = {
   plugin = {},
   dsp = {
-    focus = function(spec) return { focus = spec.direction } end,
+    focus = function(spec) return { focus = spec.direction or spec.window } end,
     window = {
+      alter_zorder = function(spec) return { zorder = spec.mode } end,
       resize = function(spec) return { resize = spec } end,
       move = function(spec) return { move = spec } end,
       fullscreen = function(spec) return { fullscreen = spec.action } end,
@@ -38,6 +40,7 @@ hl = {
   },
   dispatch = function(dispatcher) dispatched[#dispatched + 1] = dispatcher end,
   exec_cmd = function(command) dispatched[#dispatched + 1] = { exec = command } end,
+  timer = function(fn) timers[#timers + 1] = fn end,
   get_active_window = function() return active end,
   get_config = function(name)
     if name == "general.border_size" then return 2 end
@@ -129,6 +132,16 @@ dispatched = {}
 snap.snap_to("0xabc", "top")
 local top = snap.zone({ x = 10, y = 34, w = 1900, h = 1036 }, 0, -1, { x = 10, y = 10 }, { border = 2, bar = 0 })
 check(dispatched[1].resize.x == top.w and dispatched[1].resize.y == top.h, "the top of an upright monitor is its whole width")
+dispatched = {}
+hl.get_window = function() return window end
+for _, fn in ipairs(timers) do fn() end
+check(dispatched[#dispatched - 1].zorder == "top" and dispatched[#dispatched].focus == "address:0xabc", "the dropped window comes to the front with the focus")
+window.fullscreen = 1
+brought = nil
+o.bring_forward = function(address) brought = address end
+dispatched = {}
+timers[1]()
+check(brought == "0xabc" and dispatched[1].focus == "address:0xabc", "a window dropped to maximize comes in front of the windows floating over it")
 ' || fail "a window dropped on an edge fills the place the plugin names"
 pass "a window dropped on an edge fills the place the plugin names"
 
