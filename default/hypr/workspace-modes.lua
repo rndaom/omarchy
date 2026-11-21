@@ -237,9 +237,12 @@ end
 
 -- A window opening on a floating workspace floats from its first frame, at the
 -- size the mode gives it, so it pops in from its own middle the way a tiled
--- window does, instead of opening tiled and shrinking into place. Modal
--- dialogs, and apps with float rules of their own, float on their own account
--- and are left to it, at their own size and outside the mode's claim.
+-- window does, instead of opening tiled and shrinking into place. Dialogs,
+-- which Hyprland floats by itself before any rule is read, and apps with float
+-- rules of their own, float on their own account and are left to it, at their
+-- own size and outside the mode's claim. A dialog given the mode's size would
+-- open as large as a main window, and one the mode claimed would be tiled when
+-- the mode ends.
 local function sync_open_rules()
   local ranges = floating_ranges()
 
@@ -247,7 +250,7 @@ local function sync_open_rules()
     hl.window_rule({
       name = OPEN_RULE .. i,
       enabled = true,
-      match = not_floating_on_their_own({ workspace = string.format("r[%d-%d]", range[1], range[2]), modal = false }),
+      match = not_floating_on_their_own({ workspace = string.format("r[%d-%d]", range[1], range[2]), modal = false, float = false }),
       float = true,
       size = OPEN_WIDTH .. " " .. OPEN_HEIGHT,
       move = open_position(),
@@ -270,15 +273,34 @@ o.floating_apps_changed = sync_open_rules
 -- claimed for good as it opens, and the mode tiles it again when it ends. A
 -- rule's tags are listed with a trailing "*", and a strict tag query passes
 -- them over, so the window's own list is read.
-local function claim_opened(window)
+local function opened_by_rule(window)
   for _, tag in ipairs(window.tags or {}) do
     if tag == OPENED_TAG or tag == OPENED_TAG .. "*" then
-      set_claimed(window, true)
-      -- The next window the rule opens steps on from this one.
-      cascade = (cascade + 1) % 5
-      sync_open_rules()
-      return
+      return true
     end
+  end
+
+  return false
+end
+
+-- The rule stops matching the window the moment it has floated it, and its
+-- tag is gone by the time the window has opened, so it is read while the
+-- window is still opening.
+local opening = {}
+
+local function note_opened(window)
+  opening[window.address] = opened_by_rule(window) or nil
+end
+
+local function claim_opened(window)
+  local noted = opening[window.address]
+  opening[window.address] = nil
+
+  if noted or opened_by_rule(window) then
+    set_claimed(window, true)
+    -- The next window the rule opens steps on from this one.
+    cascade = (cascade + 1) % 5
+    sync_open_rules()
   end
 end
 
@@ -347,6 +369,7 @@ local function watch()
 
   input.follow_mouse = hl.get_config("input.follow_mouse")
 
+  hl.on("window.open_early", note_opened)
   hl.on("window.open", function(window)
     claim_opened(window)
     unmaximize_others(window)
