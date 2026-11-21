@@ -29,7 +29,11 @@ fi
 
 next_sink=$(jq -c ".[$next_sink_index]" <<<"$sinks")
 next_sink_name=$(jq -r '.name' <<<"$next_sink")
-next_sink_description=$(jq -r '.description // .properties."device.description" // .name' <<<"$next_sink")
+# An HDMI/DP sink can be named after another monitor; the one its port reports
+# is the one it plays to.
+next_sink_description=$(omarchy-audio-output-displays 2>/dev/null |
+  awk -F'\t' -v sink="$next_sink_name" '$1 == sink { print $4; exit }')
+[[ -n $next_sink_description ]] || next_sink_description=$(jq -r '.description // .properties."device.description" // .name' <<<"$next_sink")
 # A tuning sink sits at a fixed 100% and unmuted while real loudness lives on the
 # physical sink beneath it, so read the level from whichever sink actually carries
 # it or the OSD contradicts the volume keys.

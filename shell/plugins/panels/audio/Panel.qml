@@ -72,6 +72,7 @@ Panel {
   }
 
   property var sinkAvailability: ({})
+  property var displayOutputs: []
   property var sourceAvailability: ({})
 
   // Identify true playback streams without reading node.properties here:
@@ -339,8 +340,7 @@ Panel {
     if (focusSection === "header") { toggleAllMuted(); return }
     if (focusSection === "output") {
       if (selectedIndex === -1) { toggleOutputMute(); return }
-      var sink = nodeFor(displayAudioSinks[selectedIndex])
-      if (sink) setDefaultSink(sink)
+      activateSinkRow(displayAudioSinks[selectedIndex])
       return
     }
     if (focusSection === "input") {
@@ -368,7 +368,11 @@ Panel {
   }
 
   // Clamp / repair the cursor whenever any list refreshes underneath us.
-  onAudioSinksChanged: scheduleDisplayAudioModelRefresh()
+  onAudioSinksChanged: {
+    scheduleDisplayAudioModelRefresh()
+    // A card switching monitors replaces its sink, which renames the rows.
+    if (opened && !displayOutputsProc.running) displayOutputsProc.running = true
+  }
   onAudioSourcesChanged: scheduleDisplayAudioModelRefresh()
   onAudioStreamsChanged: scheduleDisplayAudioModelRefresh()
 
@@ -390,7 +394,7 @@ Panel {
 
   function refreshDisplayAudioModels() {
     if (!opened) return
-    displayAudioSinks = rowSnapshot(audioSinks)
+    displayAudioSinks = Model.outputRows(rowSnapshot(audioSinks), displayOutputs)
     displayAudioSources = rowSnapshot(audioSources)
     displayAudioStreams = rowSnapshot(audioStreams)
     clampCursor()
@@ -541,6 +545,18 @@ Panel {
     }
   }
 
+  // A monitor whose card is driving another one has no sink yet: switching the
+  // card to it creates the sink, which the command then makes the default.
+  function activateSinkRow(row) {
+    if (!row) return
+    if (row.id === -1 && row.card && row.port) {
+      Quickshell.execDetached(["omarchy-audio-output-displays", "select", String(row.card), String(row.port)])
+      return
+    }
+    var node = nodeFor(row)
+    if (node) setDefaultSink(node)
+  }
+
   function setDefaultSource(node) {
     if (!node) return
     // Quickshell refuses an untyped node; the command below still selects it.
@@ -656,6 +672,18 @@ Panel {
   }
 
   Process {
+    id: displayOutputsProc
+    command: ["omarchy-audio-output-displays"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        root.displayOutputs = Model.parseDisplayOutputs(text)
+        root.scheduleDisplayAudioModelRefresh()
+      }
+    }
+  }
+
+  Process {
     id: sourceAvailabilityProc
     command: ["omarchy-audio-sink-availability", "sources"]
     stdout: StdioCollector {
@@ -688,6 +716,7 @@ Panel {
     triggeredOnStart: true
     onTriggered: {
       if (!sinkAvailabilityProc.running) sinkAvailabilityProc.running = true
+      if (!displayOutputsProc.running) displayOutputsProc.running = true
       if (!sourceAvailabilityProc.running) sourceAvailabilityProc.running = true
     }
   }
@@ -944,6 +973,7 @@ Panel {
                 required property var modelData
                 required property int index
                 width: panelColumn.width
+                row: modelData
                 node: root.nodeFor(modelData)
                 rowIndex: index
               }
@@ -1104,8 +1134,10 @@ Panel {
   // from hasCursor/current via CursorSurface, never from containsMouse.
   component SinkRow: CursorSurface {
     id: sinkRow
+    required property var row
     required property var node
     required property int rowIndex
+    readonly property string monitorName: row && row.display ? String(row.display) : ""
 
     readonly property bool isActive: root.sink && node && root.sink.id === node.id
     hasCursor: root.cursorActive && root.focusSection === "output" && root.selectedIndex === rowIndex
@@ -1127,7 +1159,7 @@ Panel {
 
       Text {
         textFormat: Text.PlainText
-        text: root.sinkGlyph(sinkRow.node)
+        text: sinkRow.monitorName ? "󰍹" : root.sinkGlyph(sinkRow.node)
         color: root.bar.foreground
         font.family: root.bar.fontFamily
         font.pixelSize: Style.font.title
@@ -1138,7 +1170,7 @@ Panel {
 
       Text {
         textFormat: Text.PlainText
-        text: root.nodeLabel(sinkRow.node)
+        text: sinkRow.monitorName || root.nodeLabel(sinkRow.node)
         color: root.bar.foreground
         font.family: root.bar.fontFamily
         font.pixelSize: Style.font.body
@@ -1158,7 +1190,7 @@ Panel {
         root.focusSection = "output"
         root.selectedIndex = sinkRow.rowIndex
       }
-      onClicked: root.setDefaultSink(sinkRow.node)
+      onClicked: root.activateSinkRow(sinkRow.row)
     }
   }
 

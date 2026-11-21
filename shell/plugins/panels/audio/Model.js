@@ -263,6 +263,57 @@ function streamRepresentsPlayer(node, player, players, streams) {
   return streamRepresentsMprisPlayer(streamLabel(node, players, streams), playerLabel)
 }
 
+// omarchy-audio-output-displays prints one line per monitor an HDMI/DP audio
+// card can play to: the sink (empty unless that monitor's port is active), the
+// card, the port and the monitor's name.
+function parseDisplayOutputs(raw) {
+  var displays = []
+  var lines = String(raw || "").split("\n")
+  for (var i = 0; i < lines.length; i++) {
+    var parts = lines[i].split("\t")
+    if (parts.length < 4 || !parts[1] || !parts[2] || !parts[3].trim()) continue
+    displays.push({ sink: parts[0], card: parts[1], port: parts[2], monitor: parts[3].trim() })
+  }
+  return displays
+}
+
+// An HDMI/DP sink's own name can be another monitor's (see
+// omarchy-audio-output-displays), so the row is named after the monitor its
+// port reports. The card's other monitors have no sink until
+// the card switches to them, so each gets a row of its own after it, carrying
+// the card and port that select it.
+function outputRows(rows, displays) {
+  var list = Array.isArray(rows) ? rows : []
+  var monitors = Array.isArray(displays) ? displays : []
+  var out = []
+  var placed = []
+
+  function placeIdle(card) {
+    for (var k = 0; k < monitors.length; k++) {
+      var d = monitors[k]
+      if (d.sink || placed.indexOf(k) >= 0 || (card !== null && d.card !== card)) continue
+      placed.push(k)
+      out.push({ id: -1, name: "", card: d.card, port: d.port, display: d.monitor })
+    }
+  }
+
+  for (var i = 0; i < list.length; i++) {
+    var row = list[i]
+    var match = -1
+    for (var j = 0; j < monitors.length; j++)
+      if (monitors[j].sink && monitors[j].sink === row.name) { match = j; break }
+    if (match < 0) {
+      out.push(row)
+      continue
+    }
+    placed.push(match)
+    out.push({ id: row.id, name: row.name, display: monitors[match].monitor })
+    placeIdle(monitors[match].card)
+  }
+  placeIdle(null)
+  return out
+}
+
 // Quickshell types only exact media classes, so a virtual source (an
 // Audio/Source/Virtual, such as EasyEffects' or a platform's microphone
 // mapping) is a node with no PwNode.audio. PulseAudio lists it as a source, so
@@ -293,6 +344,8 @@ if (typeof module !== "undefined") {
     rowSnapshot: rowSnapshot,
     outputVolumeName: outputVolumeName,
     parseSinkAvailability: parseSinkAvailability,
+    parseDisplayOutputs: parseDisplayOutputs,
+    outputRows: outputRows,
     friendlyDeviceLabel: friendlyDeviceLabel,
     nodeProps: nodeProps,
     nodeLabel: nodeLabel,

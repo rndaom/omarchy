@@ -1,0 +1,84 @@
+#!/bin/bash
+
+# omarchy:summary=List the monitors an HDMI/DP audio card can play to, or switch to one
+# omarchy:group=audio
+# omarchy:args=[select <card> <port>]
+# omarchy:examples=omarchy audio output displays | omarchy audio output displays select alsa_card.pci-0000_03_00.1 hdmi-output-1
+
+# A graphics card's HDMI/DP audio is one card with a port per connector, and
+# only the connector its active profile names has a sink. That sink's name and
+# nick come from the PCM name PipeWire reads when it creates the sink, which can
+# name a different monitor than the one on that PCM: with two monitors on an AMD
+# Navi 31, the sink on each PCM was named after the monitor on the other, so
+# picking a monitor by that name played on the wrong one. The port's product
+# name is read from the ELD of the monitor on that PCM and is the one it plays
+# to, so the monitor is named from the port, and choosing a monitor switches the
+# card to the profile that drives its port.
+#
+# Without arguments, prints one line per connected monitor:
+#   <sink name, or empty while another port is active> TAB <card> TAB <port> TAB <monitor>
+
+# pactl translates availability; parse it in the C locale.
+cards() {
+  LC_ALL=C timeout 2 pactl -f json list cards 2>/dev/null || echo "[]"
+}
+
+sinks() {
+  LC_ALL=C timeout 2 pactl -f json list sinks 2>/dev/null || echo "[]"
+}
+
+if [[ ${1:-} == "select" ]]; then
+  card=${2:-}
+  port=${3:-}
+  if [[ -z $card || -z $port ]]; then
+    echo "Usage: omarchy-audio-output-displays select <card> <port>" >&2
+    exit 1
+  fi
+
+  # Keep the active profile when it already drives the port; otherwise take the
+  # highest-priority available profile that does, which is the stereo one.
+  profile=$(cards | jq -r --arg card "$card" --arg port "$port" '
+    .[] | select(.name == $card) | . as $c
+    | ($c.ports[$port].profiles // []) as $profiles
+    | if ($profiles | index($c.active_profile)) then $c.active_profile
+      else [$profiles[] | select($c.profiles[.].available) | {name: ., priority: $c.profiles[.].priority}]
+        | max_by(.priority) | .name // empty
+      end')
+
+  if [[ -z $profile ]]; then
+    echo "No available profile drives $port on $card" >&2
+    exit 1
+  fi
+
+  LC_ALL=C timeout 2 pactl set-card-profile "$card" "$profile"
+
+  # The new sink appears shortly after the profile switch.
+  sink=""
+  for (( attempt = 0; attempt < 30; attempt++ )); do
+    sink=$(sinks | jq -r --arg card "$card" --arg port "$port" '
+      [.[] | select(.properties["device.name"] == $card and .active_port == $port)]
+      | first | select(.) | "\(.index)\t\(.name)"')
+    if [[ -n $sink ]]; then
+      break
+    fi
+    sleep 0.1
+  done
+
+  if [[ -z $sink ]]; then
+    echo "No sink appeared for $port on $card" >&2
+    exit 1
+  fi
+
+  omarchy-audio-output-set-default "${sink%%$'\t'*}" "${sink#*$'\t'}"
+else
+  cards | jq -r --argjson sinks "$(sinks)" '
+    .[] | . as $c
+    | $c.ports | to_entries[]
+    | select(.value.type == "HDMI" or .value.type == "DisplayPort" or (.key | startswith("hdmi-output")))
+    | select(.value.availability != "not available")
+    | (.value.properties["device.product.name"] // "" | gsub("^\\s+|\\s+$"; "")) as $monitor
+    | select($monitor != "")
+    | .key as $port
+    | ([$sinks[] | select(.properties["device.name"] == $c.name and .active_port == $port)] | first | .name // "") as $sink
+    | [$sink, $c.name, $port, $monitor] | @tsv'
+fi

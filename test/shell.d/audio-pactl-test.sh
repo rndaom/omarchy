@@ -64,7 +64,13 @@ Sink Input #42
 		node.name = "Firefox"
 OUT
     ;;
+  "-f json list cards") cat "$CARDS" 2>/dev/null || echo "[]" ;;
+  "set-card-profile "*) [[ -n ${SINKS_AFTER_PROFILE:-} ]] && cp "$SINKS_AFTER_PROFILE" "$JSON_SINKS" ;;
   "-f json list sinks")
+    if [[ -n ${JSON_SINKS:-} ]]; then
+      cat "$JSON_SINKS"
+      exit 0
+    fi
     cat <<'OUT'
 [
   {
@@ -277,3 +283,48 @@ OUT
 omarchy-audio-input-set-default 43 alsa_input.pci-0000_00_1f.3.analog-stereo
 [[ $(moved) == "12 13 14 " ]] || fail 'input set-default still moves every other recording' "$(moved)"
 pass 'input set-default still moves every other recording'
+
+# --- omarchy-audio-output-displays ---
+
+# A graphics card with two monitors. Its sink's description names the LG, but
+# its port reports the Acer, which is the monitor it plays to.
+cat >"$work/cards.json" <<'OUT'
+[{"name": "alsa_card.gpu", "active_profile": "output:hdmi-stereo",
+  "profiles": {"off": {"priority": 0, "available": true},
+    "output:hdmi-stereo": {"priority": 5900, "available": true},
+    "output:hdmi-surround": {"priority": 800, "available": true},
+    "output:hdmi-stereo-extra1": {"priority": 5700, "available": true},
+    "output:hdmi-surround-extra1": {"priority": 600, "available": true},
+    "output:hdmi-stereo-extra2": {"priority": 5700, "available": false}},
+  "ports": {
+    "hdmi-output-0": {"type": "HDMI", "availability": "available", "properties": {"device.product.name": "XB273 GZ"},
+      "profiles": ["output:hdmi-stereo", "output:hdmi-surround"]},
+    "hdmi-output-1": {"type": "HDMI", "availability": "available", "properties": {"device.product.name": "LG ULTRAGEAR+ "},
+      "profiles": ["output:hdmi-surround-extra1", "output:hdmi-stereo-extra1"]},
+    "hdmi-output-2": {"type": "HDMI", "availability": "not available", "properties": {},
+      "profiles": ["output:hdmi-stereo-extra2"]}}}]
+OUT
+cat >"$work/hdmi-sinks.json" <<'OUT'
+[{"index": 101, "name": "alsa_output.gpu.hdmi-stereo", "active_port": "hdmi-output-0",
+  "description": "GPU Digital Stereo (HDMI) [LG ULTRAGEAR+]", "properties": {"device.name": "alsa_card.gpu"}}]
+OUT
+cat >"$work/hdmi-sinks-after.json" <<'OUT'
+[{"index": 102, "name": "alsa_output.gpu.hdmi-stereo-extra1", "active_port": "hdmi-output-1",
+  "description": "GPU Digital Stereo (HDMI 2) [LG ULTRAGEAR+]", "properties": {"device.name": "alsa_card.gpu"}}]
+OUT
+cp "$work/hdmi-sinks.json" "$work/json-sinks"
+export CARDS="$work/cards.json" JSON_SINKS="$work/json-sinks" SINKS_AFTER_PROFILE="$work/hdmi-sinks-after.json"
+
+expected=$'alsa_output.gpu.hdmi-stereo\talsa_card.gpu\thdmi-output-0\tXB273 GZ\n\talsa_card.gpu\thdmi-output-1\tLG ULTRAGEAR+'
+actual=$(omarchy-audio-output-displays)
+[[ $actual == "$expected" ]] || fail 'output displays names each connected monitor from its port' "$actual"
+pass 'output displays names each connected monitor from its port, not the stale sink name'
+
+: >"$CALLS"
+omarchy-audio-output-displays select alsa_card.gpu hdmi-output-1 >/dev/null 2>&1 ||
+  fail 'output displays select succeeds' "$(calls)"
+grep -qx 'C pactl set-card-profile alsa_card.gpu output:hdmi-stereo-extra1' "$CALLS" ||
+  fail 'output displays select switches to the stereo profile driving the port' "$(calls)"
+grep -qx 'wpctl set-default 102' "$CALLS" && grep -q ' pactl move-sink-input 42 alsa_output.gpu.hdmi-stereo-extra1$' "$CALLS" ||
+  fail 'output displays select makes the new sink the default' "$(calls)"
+pass 'output displays select switches the card to the monitor and makes its sink the default'
