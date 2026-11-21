@@ -803,6 +803,24 @@ active_window = { fullscreen = 2 }
 key(super_l, 1)
 key(super_l, 0, "SUPER + Super_L")
 assert(#ran == 1, "a tap of Super opened the apps over a fullscreen window")
+local dock_tap = o.dock_on_super_tap()
+local function dock_key(keycode, pressed, fire)
+  for _, cb in ipairs(state().subscriptions["input.keyboard.key"]) do cb(keycode, 0, pressed) end
+  if fire then dock_tap() end
+end
+dock_key(super_l, 1)
+dock_key(super_l, 0, true)
+assert(#ran == 2 and ran[2] == "omarchy-shell omarchy.dock toggle", "dock Super tap did not toggle dock over a fullscreen window: " .. tostring(ran[2]))
+state().active.id = 2
+dock_key(super_r, 1)
+dock_key(super_r, 0, true)
+assert(#ran == 2, "dock Super tap toggled dock on a tiled workspace")
+state().active.id = 1
+dock_key(super_l, 1)
+dock_key(x, 1)
+dock_key(super_l, 0, true)
+dock_key(x, 0)
+assert(#ran == 2, "letting go of Super before the other key of a chord toggled the dock")
 '; then
   fail "a tap of Super alone opens the apps on a floating workspace only, and not over a fullscreen window"
 fi

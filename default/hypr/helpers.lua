@@ -207,7 +207,7 @@ end
 -- comes up first in a quick chord with an unbound key (SUPER down, X down,
 -- SUPER up). So a tap also needs SUPER to be the last key pressed before it is
 -- let go. Hyprland reports each key here before it handles the key's binds.
-function o.apps_on_super_tap()
+local function super_tap(command, allow_fullscreen)
   local last_pressed, tapped = nil, false
   hl.on("input.keyboard.key", function(keycode, _, state)
     if state == 1 then
@@ -217,22 +217,34 @@ function o.apps_on_super_tap()
     end
   end)
 
-  local function apps()
+  local function action()
     if not tapped then
       return
     end
     local workspace = hl.get_active_workspace()
-    local window = hl.get_active_window()
-    if window and (window.fullscreen or 0) >= 2 then
-      return
+    if not allow_fullscreen then
+      local window = hl.get_active_window()
+      if window and (window.fullscreen or 0) >= 2 then
+        return
+      end
     end
     if workspace and require("default.hypr.workspace-modes").floating(workspace.id) then
-      hl.exec_cmd("omarchy-shell omarchy.dock apps")
+      hl.exec_cmd(command)
     end
   end
 
-  o.bind_commands[apps] = "omarchy-shell omarchy.dock apps"
-  return apps
+  o.bind_commands[action] = command
+  return action
+end
+
+function o.apps_on_super_tap()
+  return super_tap("omarchy-shell omarchy.dock apps", false)
+end
+
+-- Brings up the dock on a tap of SUPER on a floating workspace, even over a
+-- fullscreen window, the way tapping the Windows key brings up the taskbar.
+function o.dock_on_super_tap()
+  return super_tap("omarchy-shell omarchy.dock toggle", true)
 end
 
 function o.exec_on_start(command)
