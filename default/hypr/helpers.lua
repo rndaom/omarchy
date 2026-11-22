@@ -200,14 +200,14 @@ end
 
 -- Opens the apps when SUPER is tapped on its own on a floating workspace. A
 -- fullscreen window, such as a game or a VM, hides the dock and keeps the apps
--- from opening over it.
+-- from opening over it, unless a fullscreen command is given to run instead.
 --
 -- Hyprland skips the release once a bound SUPER chord or scroll has run, or
 -- another key or button has been let go during the hold, but not when SUPER
 -- comes up first in a quick chord with an unbound key (SUPER down, X down,
 -- SUPER up). So a tap also needs SUPER to be the last key pressed before it is
 -- let go. Hyprland reports each key here before it handles the key's binds.
-local function super_tap(command, allow_fullscreen)
+local function super_tap(command, fullscreen_command)
   local last_pressed, tapped = nil, false
   hl.on("input.keyboard.key", function(keycode, _, state)
     if state == 1 then
@@ -222,13 +222,15 @@ local function super_tap(command, allow_fullscreen)
       return
     end
     local workspace = hl.get_active_workspace()
-    if not allow_fullscreen then
-      local window = hl.get_active_window()
-      if window and (window.fullscreen or 0) >= 2 then
-        return
-      end
+    if not workspace or not require("default.hypr.workspace-modes").floating(workspace.id) then
+      return
     end
-    if workspace and require("default.hypr.workspace-modes").floating(workspace.id) then
+    local window = hl.get_active_window()
+    if window and (window.fullscreen or 0) >= 2 then
+      if fullscreen_command then
+        hl.exec_cmd(fullscreen_command)
+      end
+    else
       hl.exec_cmd(command)
     end
   end
@@ -238,13 +240,14 @@ local function super_tap(command, allow_fullscreen)
 end
 
 function o.apps_on_super_tap()
-  return super_tap("omarchy-shell omarchy.dock apps", false)
+  return super_tap("omarchy-shell omarchy.dock apps")
 end
 
--- Brings up the dock on a tap of SUPER on a floating workspace, even over a
--- fullscreen window, the way tapping the Windows key brings up the taskbar.
-function o.dock_on_super_tap()
-  return super_tap("omarchy-shell omarchy.dock toggle", true)
+-- Opens the apps on a tap of SUPER on a floating workspace, but brings up the
+-- dock over a fullscreen window, the way tapping the Windows key over a
+-- fullscreen game brings up the taskbar instead of the start menu.
+function o.apps_or_dock_on_super_tap()
+  return super_tap("omarchy-shell omarchy.dock apps", "omarchy-shell omarchy.dock toggle")
 end
 
 function o.exec_on_start(command)
