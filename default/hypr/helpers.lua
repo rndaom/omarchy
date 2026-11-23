@@ -118,8 +118,11 @@ local function command_from(value, description)
     local step = value.brightness == "raise" and "+5%" or "5%-"
     return shell_dispatcher("brightness", value.brightness, "omarchy-brightness-display " .. step)
   elseif value.ipc then
-    local target, method = value.ipc:match("^([^.]+)%.(.+)$")
+    local target, method = value.ipc:match("^(.+)%.([^.]+)$")
     return shell_dispatcher("ipc", value.ipc, "omarchy-shell " .. shell_quote(target) .. " " .. shell_quote(method))
+  elseif value.panel_at then
+    local section, index = value.panel_at:match("^([^:]+):(.+)$")
+    return shell_dispatcher("panelAt", value.panel_at, "omarchy-shell -q shell togglePanelAt " .. shell_quote(section or "right") .. " " .. shell_quote(index or value.panel_at))
   elseif value.focus and value.launch then
     return o.launch_sole(value.focus, value.launch)
   elseif value.launch then
@@ -147,6 +150,28 @@ function o.preinstalled_bindings_enabled()
   end
 
   return not file_exists((os.getenv("HOME") or "") .. "/.local/state/omarchy/preinstalls-removed")
+end
+
+-- The region this machine was installed for (docs/regions.md).
+function o.region()
+  local path = os.getenv("OMARCHY_REGION_FILE")
+  if not path or path == "" then
+    path = "/etc/omarchy/region"
+  end
+
+  local file = io.open(path, "r")
+  if not file then
+    return "global"
+  end
+
+  local region = file:read("*l")
+  file:close()
+
+  if not region or region == "" then
+    return "global"
+  end
+
+  return region
 end
 
 function o.bind(keys, description, dispatcher, options)
@@ -207,7 +232,21 @@ end
 -- comes up first in a quick chord with an unbound key (SUPER down, X down,
 -- SUPER up). So a tap also needs SUPER to be the last key pressed before it is
 -- let go. Hyprland reports each key here before it handles the key's binds.
-local function super_tap(command, fullscreen_command)
+local function super_tap(target, fullscreen_target)
+  local function shell(ipc)
+    local name, method = ipc:match("^(.+)%.([^.]+)$")
+    return shell_dispatcher("ipc", ipc, "omarchy-shell " .. name .. " " .. method)
+  end
+
+  local function run(dispatcher)
+    if type(dispatcher) == "string" then
+      hl.exec_cmd(dispatcher)
+    else
+      hl.dispatch(dispatcher)
+    end
+  end
+
+  local open, over_fullscreen = shell(target), fullscreen_target and shell(fullscreen_target)
   local last_pressed, tapped = nil, false
   hl.on("input.keyboard.key", function(keycode, _, state)
     if state == 1 then
@@ -227,27 +266,28 @@ local function super_tap(command, fullscreen_command)
     end
     local window = hl.get_active_window()
     if window and (window.fullscreen or 0) >= 2 then
-      if fullscreen_command then
-        hl.exec_cmd(fullscreen_command)
+      if over_fullscreen then
+        run(over_fullscreen)
       end
     else
-      hl.exec_cmd(command)
+      run(open)
     end
   end
 
-  o.bind_commands[action] = command
+  local name, method = target:match("^(.+)%.([^.]+)$")
+  o.bind_commands[action] = "omarchy-shell " .. name .. " " .. method
   return action
 end
 
 function o.apps_on_super_tap()
-  return super_tap("omarchy-shell omarchy.dock apps")
+  return super_tap("omarchy.dock.apps")
 end
 
 -- Opens the apps on a tap of SUPER on a floating workspace, but brings up the
 -- dock over a fullscreen window, the way tapping the Windows key over a
 -- fullscreen game brings up the taskbar instead of the start menu.
 function o.apps_or_dock_on_super_tap()
-  return super_tap("omarchy-shell omarchy.dock apps", "omarchy-shell omarchy.dock toggle")
+  return super_tap("omarchy.dock.apps", "omarchy.dock.toggle")
 end
 
 function o.exec_on_start(command)
@@ -276,6 +316,21 @@ function o.bind_toggle(keys, description, toggle, options)
   o.bind(keys, description, "omarchy-toggle-" .. toggle, options)
 end
 
+-- Hyprland starts a fresh Lua state on every reload, so a hold binding would
+-- forget a press made before the reload and skip its release: a chord with the
+-- hold key that reloads the config, like Super + Ctrl + Right Alt + Delete for
+-- mirroring, left dictation recording until its time limit. A file in this
+-- Hyprland instance's runtime directory marks the hold, and the reload ends it.
+local function hold_marker(keys)
+  local runtime = os.getenv("XDG_RUNTIME_DIR")
+  local signature = os.getenv("HYPRLAND_INSTANCE_SIGNATURE")
+  if not runtime or runtime == "" or not signature or signature == "" then
+    return nil
+  end
+
+  return runtime .. "/hypr/" .. signature .. "/omarchy-held-" .. keys:gsub("[^%w]", "_")
+end
+
 -- Bind one action to a key's press and another to its release, as for
 -- push-to-talk. Hyprland skips a plain release bind once another key or mouse
 -- button is released during the hold, or once the modifiers have changed, so
@@ -287,6 +342,7 @@ end
 -- Shift+F9, or without them, such as a plain x for SUPER + X.
 function o.bind_hold(keys, press_description, press, release_description, release, options)
   local held = false
+  local marker = hold_marker(keys)
   press, release = command_from(press, press_description), command_from(release, release_description)
 
   local function run(dispatcher)
@@ -299,14 +355,27 @@ function o.bind_hold(keys, press_description, press, release_description, releas
     end
   end
 
+  if marker and os.remove(marker) then
+    run(release)
+  end
+
   local function on_press()
     held = true
+    if marker then
+      local file = io.open(marker, "w")
+      if file then
+        file:close()
+      end
+    end
     run(press)
   end
 
   local function on_release()
     if held then
       held = false
+      if marker then
+        os.remove(marker)
+      end
       run(release)
     end
   end
