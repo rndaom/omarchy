@@ -282,21 +282,10 @@ local function claim_opened(window)
   end
 end
 
--- A maximized window has a floating workspace to itself until another one
--- opens there, which brings it back to its own size so the two can share it.
-local function unmaximize_others(window)
-  local id = window.workspace and window.workspace.id
-  if not floating_workspace(id) then
-    return
-  end
-
-  for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
-    if other.address ~= window.address and (other.fullscreen or 0) == 1 then
-      hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", window = other }))
-    end
-  end
-end
-
+-- A window opening over a maximized one floats over it at its own size, and the
+-- maximized window stays maximized behind it, as it does on Windows: Hyprland
+-- lets every new floating window over a maximized one and raises it.
+--
 -- Hyprland draws a maximized window under every floating window it lets over
 -- it, whatever their order, but hands a click to whichever is highest in that
 -- order. Anything that raises the maximized window, a click on it or an app
@@ -588,11 +577,13 @@ local function watch()
 
   watching = true
 
+  local active = hl.get_active_window()
+  focused = active and active.address
+
   input.follow_mouse = hl.get_config("input.follow_mouse")
 
   hl.on("window.open", function(window)
     claim_opened(window)
-    unmaximize_others(window)
     arrange({ window })
   end)
 
@@ -745,6 +736,9 @@ local function titlebars()
     },
   })
 
+  -- A titlebar over an app's own frame would be a second header.
+  hl.window_rule({ match = { class = o.self_framed_apps }, ["hyprbars:no_bar"] = true })
+
   for _, button in ipairs({
     { icon = "×", action = "hyprctl dispatch 'hl.dsp.window.close({ " .. window .. " })'" },
     { icon = "□", action = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"toggle\", " .. window .. " })'" },
@@ -816,7 +810,13 @@ set_up_floating = function()
     o.window({ tag = WORKSPACE_TAG }, { no_shadow = false })
   end
 
-  o.window({ tag = WORKSPACE_TAG }, { opacity = "1.0 override 1.0 override" })
+  -- Glassy windows are see-through everywhere, floating workspaces included.
+  local glassy = io.open(paths.state_home .. "/omarchy/toggles/hypr/window-glassy.lua", "r")
+  if glassy then
+    glassy:close()
+  else
+    o.window({ tag = WORKSPACE_TAG }, { opacity = "1.0 override 1.0 override" })
+  end
 
   titlebars()
 end
