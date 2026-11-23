@@ -96,6 +96,7 @@ local function floating_workspace(id)
   return default_mode == "floating"
 end
 
+-- Whether a workspace floats, for bindings that act only on floating ones.
 M.floating = floating_workspace
 
 local function anything_floats()
@@ -333,9 +334,12 @@ end
 -- size in plain view, and so is every window that was waiting behind it, so they
 -- all give the tag up. Hyprland takes the maximize from one window before it
 -- gives it to the next, so this is asked once both have happened.
-local function forget_maximized(window)
-  local id = window.workspace and window.workspace.id
-  if (window.fullscreen or 0) ~= 0 or not floating_workspace(id) then
+--
+-- The workspace is the one the window was on when it left its maximize: one
+-- minimized while maximized is on its way to the store, maximized again there,
+-- by the time this is asked.
+local function forget_maximized(id)
+  if not floating_workspace(id) then
     return
   end
 
@@ -363,7 +367,7 @@ local function restore_maximized(window)
   end
 
   for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
-    if (other.fullscreen or 0) == 2 then
+    if (other.fullscreen or 0) >= 2 then
       return
     end
   end
@@ -376,9 +380,35 @@ end
 -- maximizing them again would hide the browser behind them. Hyprland marks a
 -- window urgent just before it gives it the focus its app asked for, and never
 -- for focus the user moves.
+--
+-- Hyprland marks a window urgent as it grants it focus on request, and does the
+-- same when another app sends for it, as the browser is when a link is opened
+-- from a chat, and that one the user did ask for. So only a window that has the
+-- focus, or had it moments ago, is taking it back.
 local asked_for_focus = nil
+local focused, lost_focus = nil, {}
+local TAKING_BACK = 3
+
+local function track_focus(window)
+  local address, now = window and window.address, os.time()
+  if focused and focused ~= address then
+    lost_focus[focused] = now
+  end
+  focused = address
+
+  for other, at in pairs(lost_focus) do
+    if now - at > TAKING_BACK then
+      lost_focus[other] = nil
+    end
+  end
+end
 
 local function on_urgent(window)
+  local lost = lost_focus[window.address]
+  if window.address ~= focused and not (lost and os.time() - lost <= TAKING_BACK) then
+    return
+  end
+
   asked_for_focus = window.address
   hl.timer(function()
     asked_for_focus = nil
@@ -433,6 +463,9 @@ local function watch()
 
   watching = true
 
+  local active = hl.get_active_window()
+  focused = active and active.address
+
   input.follow_mouse = hl.get_config("input.follow_mouse")
 
   hl.on("window.open", function(window)
@@ -452,9 +485,12 @@ local function watch()
   -- A fullscreen window is left as it is, so it is arranged once it comes back
   -- out: a tiled one leaving fullscreen on a floating workspace floats then.
   hl.on("window.fullscreen", function(window)
+    local left = (window.fullscreen or 0) == 0 and window.workspace and window.workspace.id
     hl.timer(function()
       arrange({ window })
-      forget_maximized(window)
+      if left and window.mapped then
+        forget_maximized(left)
+      end
     end, { type = "oneshot", timeout = 1 })
   end)
 
@@ -472,6 +508,8 @@ local function watch()
       end, { type = "oneshot", timeout = 1 })
     end
   end)
+
+  hl.on("window.active", track_focus)
 
   hl.on("workspace.active", update_input)
   hl.on("monitor.focused", update_input)
@@ -554,17 +592,22 @@ local function titlebars_option(name)
   return ok and value ~= nil
 end
 
--- Titlebars come from omarchy-hyprland-titlebars, loaded only while something
--- floats. Hyprland keeps a plugin loaded after the config stops asking for it,
--- but resets its options, and the plugin draws nothing until enabled here.
+-- Titlebars come from omarchy-hyprland-titlebars, loaded once something floats.
 -- The plugin reloads the config once it is in, which is the pass that finds its
--- options here.
-local function titlebars()
+-- options here. Its options reset on every load, so it draws nothing until enabled.
+local function titlebars_installed()
   local file = io.open(TITLEBARS, "r")
   if not file then
-    return
+    return false
   end
   file:close()
+  return true
+end
+
+local function titlebars()
+  if not titlebars_installed() then
+    return
+  end
 
   hl.plugin.load(TITLEBARS)
 
@@ -600,6 +643,9 @@ local function titlebars()
     },
   })
 
+  -- A titlebar over an app's own frame would be a second header.
+  hl.window_rule({ match = { class = o.self_framed_apps }, ["hyprbars:no_bar"] = true })
+
   -- A window dragged to a monitor's edge or corner snaps there; see
   -- default/hypr/window-snap.lua.
   if titlebars_option("snap_command") then
@@ -629,6 +675,18 @@ local function titlebars()
   end
 end
 
+-- Hyprland unloads a plugin the config stops asking for, and bringing this one
+-- back costs a cascade of reloads, so once in it stays asked for all session.
+local function titlebars_loaded()
+  for _, plugin in ipairs(hl.get_loaded_plugins and hl.get_loaded_plugins() or {}) do
+    if plugin.name == "hyprbars" then
+      return true
+    end
+  end
+
+  return false
+end
+
 -- Runs once every saved mode has loaded. A reload is a fresh start on this side
 -- but not for the windows, so each one is brought in line with the modes as they
 -- now stand: moving the default away from floating has to give back what it
@@ -649,6 +707,8 @@ function M.apply()
 
   if anything_floats() then
     set_up_floating()
+  elseif titlebars_loaded() and titlebars_installed() then
+    hl.plugin.load(TITLEBARS)
   end
 end
 
@@ -670,7 +730,13 @@ set_up_floating = function()
     o.window({ tag = WORKSPACE_TAG }, { no_shadow = false })
   end
 
-  o.window({ tag = WORKSPACE_TAG }, { opacity = "1.0 override 1.0 override" })
+  -- Glassy windows are see-through everywhere, floating workspaces included.
+  local glassy = io.open(paths.state_home .. "/omarchy/toggles/hypr/window-glassy.lua", "r")
+  if glassy then
+    glassy:close()
+  else
+    o.window({ tag = WORKSPACE_TAG }, { opacity = "1.0 override 1.0 override" })
+  end
 
   titlebars()
 end
