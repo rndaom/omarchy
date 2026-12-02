@@ -233,17 +233,12 @@ end
 -- SUPER up). So a tap also needs SUPER to be the last key pressed before it is
 -- let go. Hyprland reports each key here before it handles the key's binds.
 local function super_tap(target, fullscreen_target)
+  -- Runs from a release bind, where Hyprland's global shortcut dispatcher
+  -- sends released rather than pressed and the shell's GlobalShortcut
+  -- ignores it, so reach the shell over its IPC socket instead.
   local function shell(ipc)
     local name, method = ipc:match("^(.+)%.([^.]+)$")
-    return shell_dispatcher("ipc", ipc, "omarchy-shell " .. name .. " " .. method)
-  end
-
-  local function run(dispatcher)
-    if type(dispatcher) == "string" then
-      hl.exec_cmd(dispatcher)
-    else
-      hl.dispatch(dispatcher)
-    end
+    return "omarchy-shell " .. name .. " " .. method
   end
 
   local open, over_fullscreen = shell(target), fullscreen_target and shell(fullscreen_target)
@@ -267,15 +262,14 @@ local function super_tap(target, fullscreen_target)
     local window = hl.get_active_window()
     if window and (window.fullscreen or 0) >= 2 then
       if over_fullscreen then
-        run(over_fullscreen)
+        hl.exec_cmd(over_fullscreen)
       end
     else
-      run(open)
+      hl.exec_cmd(open)
     end
   end
 
-  local name, method = target:match("^(.+)%.([^.]+)$")
-  o.bind_commands[action] = "omarchy-shell " .. name .. " " .. method
+  o.bind_commands[action] = open
   return action
 end
 
