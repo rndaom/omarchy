@@ -188,7 +188,7 @@ Panel {
           if (localActionKinds[actions[a]] !== stop) line.push({ kind: localActionKinds[actions[a]], index: p })
         if (makesOpenIndex === p)
           for (var m = 0; m < starterPrompts.length; m++) line.push({ kind: "make:" + starterPrompts[m].kind, index: p })
-        else if (launches(providers[p]))
+        else if (launches(providers[p]) && !(providers[p].localModel && providers[p].localModel.lodger === true))
           line.push({ kind: "makeToggle", index: p })
         if (desktopFor(providers[p])) line.push({ kind: "providerDesktop", index: p })
         line.push({ kind: stop, index: p })
