@@ -61,6 +61,7 @@ Panel {
   function removable(line) {
     if (!line) return false
     if (line.localModel) {
+      if (line.localModel.lodger === true) return false
       var model = localModelState(line.localModel)
       if (model && model.panelSetup && ["failed", "waiting"].indexOf(model.install.phase) < 0) return false
       return !opensByDefault(line) || !!defaultSuccessor(line)
@@ -516,10 +517,11 @@ Panel {
   readonly property string localModelLinesKey: JSON.stringify(buildLocalModelLines(localModels,
     localModelsService ? localModelsService.setupRows() : [],
     localModelsService ? localModelsService.networkModels || {} : {},
-    localModelsService ? localModelsService.localRecipes || [] : []))
+    localModelsService ? localModelsService.localRecipes || [] : [],
+    lodgerModels ? lodgerModels.models : []))
   readonly property var localModelLines: JSON.parse(localModelLinesKey)
 
-  function buildLocalModelLines(models, setups, network, list) {
+  function buildLocalModelLines(models, setups, network, list, lodgerList) {
     var recipes = {}
     for (var r = 0; r < list.length; r++) recipes[list[r].id] = list[r]
     var out = []
@@ -551,6 +553,28 @@ Panel {
       var shared = network[nid]
       if (shared.kind === "text" && shared.unit === "active" && shared.paired === true && String(shared.offline || "") === "") add(shared, shared.host)
     }
+    var lodgers = lodgerList || []
+    for (var l = 0; l < lodgers.length; l++) {
+      var lm = lodgers[l]
+      if (!lm || !lm.id) continue
+      out.push({
+        providerId: "local",
+        providerName: lm.name || lm.id,
+        lineId: "local/lodger:" + lm.id,
+        iconId: lm.vendor || "local",
+        localModel: {
+          target: "lodger:" + lm.id,
+          lodgerId: String(lm.id),
+          lodger: true,
+          host: "",
+          decode_tok_s: null,
+          context: lm.context || null,
+          memory_gib: null,
+          ram_gib: null,
+          best: lm.isDefault === true
+        }
+      })
+    }
     return out
   }
 
@@ -558,6 +582,8 @@ Panel {
   // before that lists it, the setup starting, waiting its turn, or failed.
   // Null for a paired machine's, which has a line only while it runs.
   function localModelState(local) {
+    if (local && local.lodger === true)
+      return typeof lodgerModels !== "undefined" && lodgerModels ? lodgerModels.stateFor(local.lodgerId) : null
     if (!local || local.host !== "" || !localModelsService) return null
     return localModels[local.target] || localModelsService.setupRows().find(function(row) { return row.recipe === local.target }) || null
   }
@@ -598,15 +624,41 @@ Panel {
                     facts: { decode_tok_s: shared.decode_tok_s, context: shared.ctx }, pair: shared })
     }
     var localOffers = []
-    lines.filter(function(line) { return line.localModel.host === "" }).forEach(function(line) { offerLine(localOffers, line) })
+    lines.filter(function(line) { return line.localModel.host === "" && line.localModel.lodger !== true }).forEach(function(line) { offerLine(localOffers, line) })
+    var _lodger = typeof lodgerModels !== "undefined" ? lodgerModels : null
+    var lodgerActive = !!(_lodger && _lodger.available && _lodger.models && _lodger.models.length > 0)
+    var lodgerNames = {}
+    if (lodgerActive) {
+      for (var l = 0; l < _lodger.models.length; l++) {
+        var lm = _lodger.models[l]
+        if (!lm || !lm.id) continue
+        var lmName = String(lm.name || lm.id)
+        lodgerNames[lmName.toLowerCase()] = true
+        localOffers.push({
+          target: "lodger:" + lm.id,
+          lodgerId: String(lm.id),
+          lodger: true,
+          name: lmName,
+          vendor: lm.vendor || "local",
+          host: "",
+          facts: { context: lm.context || null, lodgerSubtitle: _lodger.subtitleFor(lm.id, lm.context, _lodger.stateFor(lm.id)) },
+          best: lm.isDefault === true,
+          shortfall: null
+        })
+      }
+    }
     var recipes = (localModelsService ? localModelsService.localRecipes || [] : []).filter(function(recipe) {
       return recipe.kind === "text" && recipe.available === true
         && !localModelLines.some(function(line) { return line.localModel.target === String(recipe.id) })
     })
-    for (var r = 0; r < recipes.length; r++)
-      localOffers.push({ target: String(recipes[r].id), name: recipes[r].name || String(recipes[r].id), vendor: recipes[r].vendor || "local",
+    for (var r = 0; r < recipes.length; r++) {
+      var rName = String(recipes[r].name || recipes[r].id)
+      var sf = memoryShort(String(recipes[r].id), recipes[r].ram_gib != null ? recipes[r].ram_gib : recipes[r].memory_gib, null)
+      if (lodgerActive && (sf || lodgerNames[rName.toLowerCase()])) continue
+      localOffers.push({ target: String(recipes[r].id), name: rName, vendor: recipes[r].vendor || "local",
                          host: "", facts: recipes[r], recipe: recipes[r], best: recipes[r].best === true,
-                         shortfall: memoryShort(String(recipes[r].id), recipes[r].ram_gib != null ? recipes[r].ram_gib : recipes[r].memory_gib, null) })
+                         shortfall: sf })
+    }
     offers = offers.concat(sortLocalOffers(localOffers))
     var link = localModelsService && localModelsService.localModel ? localModelsService.localModel.link : null
     if (link && link.state === "available")
@@ -833,6 +885,7 @@ Panel {
   // it starts.
   function localActions(model, canShare) {
     if (!model || model.unit === "removing" || model.unit === "installing") return []
+    if (model.lodger === true) return (model.unit === "active" || model.unit === "activating") ? ["toggle"] : []
     var actions = []
     if (model.update && model.updating !== true && ["active", "inactive", "failed"].indexOf(model.unit) >= 0) actions.push("update")
     if (model.unit === "active" && (canShare || model.shared === true)) actions.push("share")
@@ -865,6 +918,11 @@ Panel {
   function runLocalAction(local, action) {
     var model = localModelState(local)
     if (!model) return
+    if (local && local.lodger === true) {
+      if (action === "toggle" && (model.unit === "active" || model.unit === "activating") && typeof lodgerModels !== "undefined" && lodgerModels)
+        lodgerModels.unload()
+      return
+    }
     if (action === "toggle") {
       var running = model.unit === "active" || model.unit === "activating"
       // Greyed out means not startable by any route: click, Return or Enter.
@@ -936,6 +994,13 @@ Panel {
     var offer = ownModelOffers[index]
     // One the memory free can't start is neither started nor set up.
     if (!offer || offer.shortfall) return
+    if (offer.lodger === true) {
+      root.close()
+      Util.execArgv(["omarchy-launch-tui", "--app-id=org.omarchy.pi",
+                     "--title=pi · " + String(offer.name || offer.lodgerId),
+                     "pi", "--provider", "lodger", "--model", String(offer.lodgerId)])
+      return
+    }
     if (offer.link) {
       root.close()
       Util.execArgv(["omarchy-launch-floating-terminal-with-presentation", "omarchy-models link setup"])
@@ -1333,6 +1398,13 @@ Panel {
   // switching to the line's account when it isn't the one in use.
   function runLine(line, kind) {
     if (!launches(line)) return
+    if (line.localModel && line.localModel.lodger === true) {
+      Util.execArgv(["omarchy-launch-tui", "--app-id=org.omarchy.pi",
+                     "--title=pi · " + String(line.providerName || line.localModel.lodgerId),
+                     "pi", "--provider", "lodger", "--model", String(line.localModel.lodgerId)])
+      root.close()
+      return
+    }
     var command = [kind ? "omarchy-agent-make" : "omarchy-agent"]
     if (line.localModel) command.push("--local-model", line.localModel.target)
     else if (opensInAgent(line)) command.push("--provider", line.providerId)
@@ -1514,7 +1586,7 @@ Panel {
   function launches(provider) {
     // A local model opens an agent only while it runs; until then its line
     // has the play button alone.
-    if (provider && provider.localModel) return localRunning(provider.localModel)
+    if (provider && provider.localModel) return provider.localModel.lodger === true || localRunning(provider.localModel)
     return harnessFor(provider) !== "" || opensInAgent(provider)
   }
 
@@ -1523,6 +1595,7 @@ Panel {
   // Empty for one that can't be the default.
   function defaultIdFor(provider) {
     if (!provider) return ""
+    if (provider.localModel && provider.localModel.lodger === true) return ""
     if (provider.providerId === "local") return "local"
     if (opensInAgent(provider)) return "opencode"
     return harnessFor(provider)
@@ -2065,6 +2138,11 @@ Panel {
     settings: root.settings
     localModelLines: root.localModelLines
     localDefaultTarget: root.localDefaultTarget
+  }
+
+  LodgerModels {
+    id: lodgerModels
+    active: root.opened
   }
 
   Process {
@@ -2687,6 +2765,8 @@ Panel {
               text: ownModel.pairingState ? ownModel.pairingState.text
                 : ownModel.shortfall ? root.memoryShortText(ownModel.shortfall)
                 : ownModel.modelData.link ? Commons.I18n.t("localModels.linkSetUp")
+                : (ownModel.modelData.facts && ownModel.modelData.facts.lodgerSubtitle)
+                  ? ownModel.modelData.facts.lodgerSubtitle
                 : [ownModel.modelData.host, root.ownModelFacts(ownModel.modelData.facts)].filter(function(part) { return part !== "" }).join(" · ")
               textFormat: Text.PlainText
               color: ownModel.pairingState ? (ownModel.pairingState.failed ? root.urgent : root.foreground)
@@ -3031,7 +3111,7 @@ Panel {
     readonly property var localState: local ? root.localModelState(local) : null
     readonly property var localActions: root.localLineActions(provider)
     // Stopped, it steps back, so the one running stands out.
-    readonly property bool resting: !!localState && ["active", "activating", "installing"].indexOf(localState.unit) < 0
+    readonly property bool resting: !(local && local.lodger === true) && !!localState && ["active", "activating", "installing"].indexOf(localState.unit) < 0
     // An update has one bar of its own from the press to the end, through
     // the reload of a model that ran, and never runs back. The press counts
     // until the engine says it's updating, which takes a moment; one that
@@ -3333,7 +3413,7 @@ Panel {
           outlined: true
           id: sectionSparkles
           anchors.verticalCenter: parent.verticalCenter
-          visible: root.launches(section.provider) && section.engaged && !section.makesOpen
+          visible: root.launches(section.provider) && section.engaged && !section.makesOpen && !(section.local && section.local.lodger === true)
           iconText: "󰙴"
           tooltipText: Commons.I18n.t("agents.makeSomethingWith").arg(root.lineName(section.provider))
           foreground: root.foreground
@@ -3487,7 +3567,9 @@ Panel {
       visible: !!section.local && text !== "" && !(section.localMeter && section.localMeter.downloading === true)
       width: parent.width
       textFormat: Text.PlainText
-      text: section.local ? [section.local.host, root.ownModelFacts(section.local)].filter(function(part) { return part !== "" }).join(" · ") : ""
+      text: section.local && section.local.lodger === true
+        ? lodgerModels.subtitleFor(section.local.lodgerId, section.local.context, section.localState)
+        : (section.local ? [section.local.host, root.ownModelFacts(section.local)].filter(function(part) { return part !== "" }).join(" · ") : "")
       color: root.dim
       opacity: section.resting ? 0.6 : 1
       font.family: root.fontFamily
