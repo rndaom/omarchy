@@ -852,10 +852,14 @@ dispatched = {}
 monitor.active_special_workspace = nil
 local another = window("0x3", -98)
 another.workspace.name = store.name
+another.tags = { "omarchy-minimized-from-11" }
+hl.get_workspace = function(id)
+  if id == 11 then return { id = 11, monitor = { id = 1 } } end
+end
 active = another
 focused(another)
 settle()
-assert(another.workspace.id == 2, "a second minimized window stayed in the store")
+assert(another.workspace.id == 11, "a minimized window followed focus to another monitor")
 for _, action in ipairs(dispatched) do
   assert(action.kind ~= "toggle", "a store Hyprland had already closed was toggled back open")
 end
@@ -864,6 +868,13 @@ end
 -- before the one asked for, and is not done until both are reported.
 dispatched = {}
 monitor.active_special_workspace = store
+o.workspaces = { monitor_for = function(id)
+  if id == 12 then return { active_workspace = { id = 14 } } end
+end }
+another.tags = { "omarchy-minimized-from-12" }
+assert(o.minimized_workspace(another, "2") == "14", "a closed workspace lost its monitor")
+another.tags = { "omarchy-minimized-from-21" }
+assert(o.minimized_workspace(another, "2") == "2", "a disconnected monitor stranded a window")
 local last = window("0x4", -98)
 last.workspace.name = store.name
 local asked = window("0x5", -98)
