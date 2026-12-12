@@ -2,7 +2,7 @@
 -- so a window can land off-center or off a smaller or rotated screen: one minimized from
 -- the bottom of a portrait monitor comes back below the bottom of a landscape one, where
 -- Alt + Tab and the dock focus it out of sight. A popped-out window (Super+O) is centered
--- again, and any other floating window is moved just far enough to be on screen.
+-- again, and any other floating window is moved and, if necessary, shrunk to fit.
 
 local function tagged(window, wanted)
   for _, tag in ipairs(window.tags or {}) do
@@ -49,30 +49,52 @@ end
 
 -- Hyprland's position and size leave out the border all around, and the titlebar a
 -- floating workspace draws above the window.
-local function keep_on_screen(window, moved_monitor)
+local function keep_on_screen(window, moved_monitor, fill)
   if not (window.floating and (window.fullscreen or 0) == 0 and window.monitor and window.at and window.size) then
     return
   end
 
-  local area = usable_area(window.monitor)
-  -- A window coming back from the minimized windows' store stays on the same monitor
-  -- when the store has moved there with it, out of sight all along.
-  if not moved_monitor and overlaps(window, area) then
-    return
-  end
-
+  -- A large window can straddle screens. Its workspace owns the destination.
+  local area = usable_area(window.workspace and window.workspace.monitor or window.monitor)
   local border = hl.get_config("general.border_size") or 0
   local bar = 0
   if tagged(window, "omarchy-floating-workspace") and hl.plugin.hyprbars then
     bar = hl.get_config("plugin.hyprbars.bar_height") or 0
   end
 
-  local x = within(window.at.x, window.size.x, border, border, area.x, area.w)
-  local y = within(window.at.y, window.size.y, border + bar, border, area.y, area.h)
+  local width, height = area.w - 2 * border, area.h - 2 * border - bar
+  if width < 1 or height < 1 then return end
+  if not fill then
+    width, height = math.min(width, window.size.x), math.min(height, window.size.y)
+  end
+
+  local resize = width ~= window.size.x or height ~= window.size.y
+  if not fill and not resize and not moved_monitor and overlaps(window, area) then
+    return
+  end
+
+  local target = "address:" .. window.address
+  local x = within(window.at.x, width, border, border, area.x, area.w)
+  local y = within(window.at.y, height, border + bar, border, area.y, area.h)
+  if resize then
+    hl.dispatch(hl.dsp.window.resize({ x = width, y = height, relative = false, window = target }))
+  end
   if x ~= window.at.x or y ~= window.at.y then
-    hl.dispatch(hl.dsp.window.move({ x = x, y = y, relative = false, window = "address:" .. window.address }))
+    hl.dispatch(hl.dsp.window.move({ x = x, y = y, relative = false, window = target }))
   end
 end
+
+-- Moving a whole workspace (including during hotplug) need not move any
+-- individual window between workspaces. Wait for the new output to land.
+hl.on("workspace.move_to_monitor", function(workspace)
+  if not workspace or workspace.id < 1 then return end
+  local id = workspace.id
+  hl.timer(function()
+    for _, window in ipairs(hl.get_workspace_windows(tostring(id))) do
+      keep_on_screen(window, true)
+    end
+  end, { timeout = 1, type = "oneshot" })
+end)
 
 -- A dispatcher move fires this before the window lands, while window.monitor is still
 -- the one it is leaving, so the window is placed a loop later. A mouse drag has already
@@ -98,3 +120,5 @@ hl.on("window.move_to_workspace", function(window, workspace)
     end, { timeout = 1, type = "oneshot" })
   end, { timeout = 1, type = "oneshot" })
 end)
+
+return { fit = keep_on_screen }
