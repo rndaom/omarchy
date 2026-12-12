@@ -64,7 +64,7 @@ end
 function M.activate(...)
   local addresses = { ... }
   return function()
-    for _, address in ipairs(addresses) do
+    for index, address in ipairs(addresses) do
       local target = window_at(address)
       if target then
         if target.workspace and target.workspace.name == MINIMIZED_WORKSPACE and not bring_back_minimized(target) then
@@ -72,6 +72,7 @@ function M.activate(...)
         end
         hl.dispatch(hl.dsp.focus({ window = target }))
         hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = target }))
+        if index == #addresses then o.restore_switched_window(address) end
       end
     end
   end
