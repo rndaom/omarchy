@@ -15,6 +15,7 @@ require("default.hypr.monitor-workspaces")
 require("default.hypr.minimized-windows")
 require("default.hypr.window-switcher")
 require("default.hypr.foreground-lock")
+require("default.hypr.window-snap")
 if _G.omarchy_default_bindings ~= false then
   require("default.hypr.bindings.media")
   require("default.hypr.bindings.clipboard")

@@ -781,6 +781,13 @@ local function theme_colors()
   }
 end
 
+-- Whether the loaded plugin has an option. The packaged plugin can be older than
+-- this config, so options it may not have yet are only set once it reports them.
+local function titlebars_option(name)
+  local ok, value = pcall(hl.get_config, "plugin.hyprbars." .. name)
+  return ok and value ~= nil
+end
+
 -- Titlebars come from omarchy-hyprland-titlebars, loaded on every config load.
 -- The plugin reloads the config once it is in, which is the pass that finds its
 -- options here. Its options reset on every load, so it draws nothing until enabled.
@@ -851,6 +858,19 @@ local function titlebars()
   hl.window_rule({ match = { tag = "pip" }, ["hyprbars:no_bar"] = true })
   hl.window_rule({ match = { class = "^WebcamOverlay-(small|medium|large)$" }, ["hyprbars:no_bar"] = true })
   hl.window_rule({ match = { class = "^Hermes$", title = "^Hermes HUD$" }, ["hyprbars:no_bar"] = true })
+
+  -- A window dragged to a monitor's edge or corner snaps there; see
+  -- default/hypr/window-snap.lua.
+  if titlebars_option("snap_command") then
+    hl.config({
+      plugin = {
+        hyprbars = {
+          snap_command = [[hyprctl eval 'o.window_snap_to("%WINDOW%", "%ZONE%", "%MONITOR%")']],
+          snap_color = (colors.foreground:gsub("^rgb%((%x+)%)$", "rgba(%140)")),
+        },
+      },
+    })
+  end
 
   -- The titlebars draw each shape themselves, in one frame with one stroke. The
   -- icon is the text a plugin from before the shapes shows in its place. A
