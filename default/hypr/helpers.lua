@@ -229,14 +229,23 @@ end
 
 -- Opens the apps when SUPER is tapped on its own on a floating workspace. A
 -- fullscreen window, such as a game or a VM, hides the dock and keeps the apps
--- from opening over it.
+-- from opening over it, unless a fullscreen command is given to run instead.
 --
 -- Hyprland skips the release once a bound SUPER chord or scroll has run, or
 -- another key or button has been let go during the hold, but not when SUPER
 -- comes up first in a quick chord with an unbound key (SUPER down, X down,
 -- SUPER up). So a tap also needs SUPER to be the last key pressed before it is
 -- let go. Hyprland reports each key here before it handles the key's binds.
-function o.apps_on_super_tap()
+local function super_tap(target, fullscreen_target)
+  -- Runs from a release bind, where Hyprland's global shortcut dispatcher
+  -- sends released rather than pressed and the shell's GlobalShortcut
+  -- ignores it, so reach the shell over its IPC socket instead.
+  local function shell(ipc)
+    local name, method = ipc:match("^(.+)%.([^.]+)$")
+    return "omarchy-shell " .. name .. " " .. method
+  end
+
+  local open, over_fullscreen = shell(target), fullscreen_target and shell(fullscreen_target)
   local last_pressed, tapped = nil, false
   hl.on("input.keyboard.key", function(keycode, _, state)
     if state == 1 then
@@ -246,25 +255,37 @@ function o.apps_on_super_tap()
     end
   end)
 
-  local function apps()
+  local function action()
     if not tapped then
       return
     end
     local workspace = hl.get_active_workspace()
-    local window = hl.get_active_window()
-    if window and (window.fullscreen or 0) >= 2 then
+    if not workspace or not require("default.hypr.workspace-modes").floating(workspace.id) then
       return
     end
-    if workspace and require("default.hypr.workspace-modes").floating(workspace.id) then
-      -- Runs from a release bind, where Hyprland's global shortcut dispatcher
-      -- sends released rather than pressed and the shell's GlobalShortcut
-      -- ignores it, so reach the shell over its IPC socket instead.
-      hl.exec_cmd("omarchy-shell omarchy.dock apps")
+    local window = hl.get_active_window()
+    if window and (window.fullscreen or 0) >= 2 then
+      if over_fullscreen then
+        hl.exec_cmd(over_fullscreen)
+      end
+    else
+      hl.exec_cmd(open)
     end
   end
 
-  o.bind_commands[apps] = "omarchy-shell omarchy.dock apps"
-  return apps
+  o.bind_commands[action] = open
+  return action
+end
+
+function o.apps_on_super_tap()
+  return super_tap("omarchy.dock.apps")
+end
+
+-- Opens the apps on a tap of SUPER on a floating workspace, but brings up the
+-- dock over a fullscreen window, the way tapping the Windows key over a
+-- fullscreen game brings up the taskbar instead of the start menu.
+function o.apps_or_dock_on_super_tap()
+  return super_tap("omarchy.dock.apps", "omarchy.dock.toggle")
 end
 
 function o.exec_on_start(command)

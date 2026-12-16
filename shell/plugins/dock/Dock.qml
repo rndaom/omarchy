@@ -334,6 +334,32 @@ Item {
   // Using the dock for anything else puts the launcher away.
   function closeApps() {
     if (root.launcher && root.appsOpen) root.shell.hide(root.launcher)
+    else if (appGrid.opened) appGrid.close()
+  }
+
+  // Brings up the dock on the focused screen (even when auto-hidden or over a
+  // fullscreen window), or puts it away when it or its launcher is already up.
+  function toggleDock(window) {
+    if (root.appsOpen) {
+      root.closeApps()
+      root.dismissAll()
+      return
+    }
+    if (!window || !root.isFloating(window.workspaceId)) {
+      root.dismissAll()
+      return
+    }
+    if (window.summoned) {
+      window.dismissSummoned()
+      return
+    }
+    root.dismissAll()
+    window.summon()
+  }
+
+  function dismissAll() {
+    var windows = docks.instances
+    for (var i = 0; i < windows.length; i++) windows[i].dismissSummoned()
   }
 
   readonly property var pinnedKeys: root.pendingPins || DockModel.pinnedIds(root.dockConfig, root.defaultDockConfig)
@@ -471,6 +497,7 @@ Item {
     // The layout commands call this after changing a workspace's mode.
     function refresh(): void { root.refresh() }
     function apps(): void { root.toggleApps(root.dockOn(root.focusedScreen())) }
+    function toggle(): void { root.toggleDock(root.dockOn(root.focusedScreen())) }
   }
 
   function focusedScreen() {

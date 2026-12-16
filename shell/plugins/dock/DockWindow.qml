@@ -43,12 +43,11 @@ PanelWindow {
     }
     return mode
   }
-
   // Whether a fullscreen window is over the dock, worked out afresh: asked in
   // the middle of a switch of workspace, the properties above may not have
   // caught up with it yet.
   function covered() {
-    return currentFullscreenMode() >= 2
+    return !overlayActive && currentFullscreenMode() >= 2
   }
   readonly property bool floating: !!dock && dock.isFloating(workspaceId)
   // Whether the workspace has a window on it. One minimized to the dock waits
@@ -64,20 +63,27 @@ PanelWindow {
   // the wallpaper of an empty one.
   readonly property bool glassy: !!dock && (dock.background === "glassy" || (dock.background === "auto" && occupied))
   readonly property bool present: !!dock && dock.visibility !== "off" && (floating || !!workspace)
-  readonly property bool shown: present && fullscreenMode < 2
+  readonly property bool fullscreen: fullscreenMode >= 2
+  // Summoned directly (e.g. a tap of Super), including over fullscreen windows.
+  property bool summoned: false
+  property bool focusPrimed: false
+  // Stays on the overlay layer while summoned, or while a launcher opened from
+  // this dock over a fullscreen window is still open.
+  readonly property bool overlayActive: summoned || (fullscreen && appsHere)
+  readonly property bool shown: present && (!fullscreen || overlayActive)
   // A hidden dock waits off screen until the pointer reaches its edge, and
-  // stays while the pointer, a menu, or a drag still needs it. As it comes, the
-  // dock stays out on an empty workspace, where it is the way to start
-  // something, and hides once the workspace has a window. It can also be set to
-  // stay out always or to hide always. A maximized window hides it either way,
-  // so it can still be called up.
-  readonly property bool autohide: !!dock && (dock.visibility === "hidden" || fullscreenMode === 1 || (dock.visibility === "first-app" && occupied))
+  // stays while the pointer, a menu, a drag, or a Super tap still needs it. As
+  // it comes, the dock stays out on an empty workspace, where it is the way to
+  // start something, and hides once the workspace has a window. It can also be
+  // set to stay out always or to hide always. A maximized or fullscreen window
+  // hides it either way, so it can still be called up.
+  readonly property bool autohide: !!dock && (dock.visibility === "hidden" || fullscreenMode >= 1 || (dock.visibility === "first-app" && occupied))
   property bool revealed: false
   readonly property bool menuOpen: menuItem !== null || settingsMenu
   // A launcher opened from this dock keeps it out, as a taskbar stays under
   // its start menu.
   readonly property bool appsHere: !!dock && dock.appsOpen && dock.appsScreen === screen
-  readonly property bool tucked: autohide && !(revealed || menuOpen || dragging || movingDock || holdOpen || insertIndex >= 0 || appsHere)
+  readonly property bool tucked: autohide && !(revealed || summoned || menuOpen || dragging || movingDock || holdOpen || insertIndex >= 0 || appsHere)
   readonly property bool contentShown: shown && !tucked
 
   readonly property int gap: Style.spacing.xs
@@ -251,15 +257,40 @@ PanelWindow {
   // marks to point that way.
   readonly property bool submenuBefore: submenu.x < menu.x
 
-  onWorkspaceIdChanged: if (dock) dock.readMode(workspaceId)
+  onWorkspaceIdChanged: {
+    window.dismiss()
+    if (dock) dock.readMode(workspaceId)
+  }
   onShownChanged: {
     if (shown) return
     closeMenu()
     endMove()
     window.revealed = false
+    window.dismissSummoned()
   }
   onAppsHereChanged: if (!appsHere && window.autohide) hideTimer.restart()
   Component.onCompleted: if (dock) dock.readMode(workspaceId)
+
+  function summon() {
+    window.closeMenu()
+    window.focusPrimed = false
+    window.summoned = true
+    focusPrimeTimer.restart()
+    Qt.callLater(function() { if (window.summoned) keyCatcher.forceActiveFocus() })
+  }
+
+  function dismissSummoned() {
+    focusPrimeTimer.stop()
+    window.focusPrimed = false
+    if (!window.summoned) return
+    window.summoned = false
+    window.revealed = false
+  }
+
+  function dismiss() {
+    window.closeMenu()
+    window.dismissSummoned()
+  }
 
   function openMenu(item, slot) {
     window.settingsMenu = false
@@ -350,8 +381,12 @@ PanelWindow {
 
   color: "transparent"
   WlrLayershell.namespace: "omarchy-dock"
-  WlrLayershell.layer: WlrLayer.Top
-  WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+  WlrLayershell.layer: window.overlayActive ? WlrLayer.Overlay : WlrLayer.Top
+  // Prime with Exclusive so Hyprland breaks pointer lock on fullscreen games
+  // and focuses this already-mapped surface, then settle on OnDemand.
+  WlrLayershell.keyboardFocus: window.summoned
+    ? (window.focusPrimed ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.Exclusive)
+    : WlrKeyboardFocus.None
   // Kept clear of the bar's reserved edge, without reserving one of its own:
   // floating windows go where they are put.
   exclusionMode: ExclusionMode.Normal
@@ -370,12 +405,27 @@ PanelWindow {
   mask: Region {
     item: window.contentShown ? body : null
 
-    Region { item: window.shown && window.autohide ? edgeTrigger : null }
+    Region { item: window.shown && window.autohide && !window.fullscreen ? edgeTrigger : null }
     Region { item: menu.visible ? menu : null }
     Region { item: submenu.visible ? submenu : null }
   }
 
   onAutohideChanged: window.revealed = false
+
+  Timer {
+    id: focusPrimeTimer
+    interval: 75
+    onTriggered: if (window.summoned) window.focusPrimed = true
+  }
+
+  Item {
+    id: keyCatcher
+    focus: window.summoned
+    Keys.onEscapePressed: {
+      if (window.menuOpen) window.closeMenu()
+      else window.dismissSummoned()
+    }
+  }
 
   Timer {
     id: hideTimer
@@ -413,9 +463,9 @@ PanelWindow {
   }
 
   HyprlandFocusGrab {
-    active: window.menuOpen
+    active: window.menuOpen || (window.summoned && window.focusPrimed)
     windows: [window]
-    onCleared: window.closeMenu()
+    onCleared: window.dismiss()
   }
 
   // A glassy dock stands its icons on a see-through shelf of the theme's
@@ -671,6 +721,7 @@ PanelWindow {
       }
       window.closeMenu()
       if (window.dock) window.dock.toggleApps(window)
+      window.dismissSummoned()
     }
 
     // A grid of app squares reads as "all apps" in any icon theme. Drawn
@@ -798,9 +849,11 @@ PanelWindow {
         window.openMenu(appSlot.modelData, appSlot)
         return
       }
-      window.closeMenu()
-      if (event.button === Qt.MiddleButton) window.dock.launch(appSlot.modelData)
-      else window.dock.activate(appSlot.modelData)
+      var item = appSlot.modelData
+      var middle = event.button === Qt.MiddleButton
+      window.dismiss()
+      if (middle) window.dock.launch(item)
+      else window.dock.activate(item)
     }
 
     // Apps are drawn in full, running or not, and one that is starting pulses.
@@ -959,8 +1012,9 @@ PanelWindow {
         visible: menu.hasEntry && menu.running
         text: Commons.I18n.t("dock.newWindow")
         onTriggered: {
-          window.dock.launch(menu.item)
-          window.closeMenu()
+          var item = menu.item
+          window.dismiss()
+          window.dock.launch(item)
         }
       }
 
@@ -977,8 +1031,9 @@ PanelWindow {
         visible: menu.running
         text: Commons.I18n.t("dock.quit")
         onTriggered: {
-          window.dock.quit(menu.item)
-          window.closeMenu()
+          var item = menu.item
+          window.dismiss()
+          window.dock.quit(item)
         }
       }
     }
