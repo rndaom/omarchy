@@ -872,6 +872,20 @@ local function titlebars()
     })
   end
 
+  -- An app's own minimize and maximize buttons do what the titlebar's do.
+  -- Hyprland has no minimize of its own, and windows.lua suppresses apps
+  -- maximizing themselves for the sake of tiling.
+  if titlebars_option("minimize_command") then
+    hl.config({
+      plugin = {
+        hyprbars = {
+          minimize_command = "omarchy-hyprland-window-minimize %WINDOW%",
+          maximize_command = "hyprctl dispatch 'hl.dsp.window.fullscreen({ mode = \"maximized\", action = \"%ACTION%\", " .. window .. " })'",
+        },
+      },
+    })
+  end
+
   -- The titlebars draw each shape themselves, in one frame with one stroke. The
   -- icon is the text a plugin from before the shapes shows in its place. A
   -- button has no face of its own: one in the bar's color is a second layer of
