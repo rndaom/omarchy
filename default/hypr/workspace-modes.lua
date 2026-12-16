@@ -370,21 +370,6 @@ local function claim_opened(window)
   end
 end
 
--- A maximized window has a floating workspace to itself until another one
--- opens there, which brings it back to its own size so the two can share it.
-local function unmaximize_others(window)
-  local id = window.workspace and window.workspace.id
-  if not floating_workspace(id) then
-    return
-  end
-
-  for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
-    if other.address ~= window.address and (other.fullscreen or 0) == 1 then
-      hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", window = other }))
-    end
-  end
-end
-
 -- A window that lost its maximize to another one waits behind it, and keeps the
 -- tag. One that left it with nothing else there taking its place is at its own
 -- size in plain view, and so is every window that was waiting behind it, so they
@@ -431,16 +416,28 @@ local function restore_maximized(window)
   hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set", window = window }))
 end
 
+-- A window opening over a maximized one floats over it at its own size, and the
+-- maximized window stays maximized behind it, as it does on Windows: Hyprland
+-- lets every new floating window over a maximized one and raises it.
+--
 -- Hyprland draws a maximized window under every floating window it lets over
 -- it, whatever their order, but hands a click to whichever is highest in that
 -- order. Anything that raises the maximized window, a click on it or an app
 -- asking for focus, leaves it above windows still drawn over it, and they pass
--- every click through to it. So the order is kept to what is on screen. A true
--- fullscreen window keeps the screen to itself and is left alone. A window
--- maximized before its workspace turned floating is still tiled, and is covered
--- the same way.
+-- every click through to it. So the order is kept to what is on screen. A
+-- window maximized before its workspace turned floating is still tiled, and is
+-- covered the same way.
 local function maximized_on_floating_workspace(window)
   return window ~= nil and (window.fullscreen or 0) == 1 and window.workspace ~= nil
+    and floating_workspace(window.workspace.id)
+end
+
+-- Hyprland lets a floating window focused over a fullscreen one, such as a game,
+-- stay drawn over it once the game has the focus back, and still hands the
+-- game the clicks on it. On a floating workspace every window floats, so each
+-- one switched to from a game is left over it for good.
+local function fullscreen_on_floating_workspace(window)
+  return window ~= nil and (window.fullscreen or 0) >= 2 and window.workspace ~= nil
     and floating_workspace(window.workspace.id)
 end
 
@@ -516,31 +513,58 @@ local function bring_forward(window)
   end
 end
 
+-- Brings a fullscreen window to the front, as focusing a fullscreen game does
+-- on Windows: every other app's windows wait behind it until they are switched
+-- to. Its own app's windows, such as a game's dialog, stay over it.
+local function cover(window)
+  local over, pid = drawn_over(window), window.pid or 0
+  local function own(other)
+    return pid > 0 and other.pid == pid
+  end
+
+  for index = #over, 1, -1 do
+    if not own(over[index]) then
+      restack(over[index], "bottom")
+    end
+  end
+
+  for _, other in ipairs(over) do
+    if own(other) then
+      restack(other, "top")
+    end
+  end
+end
+
 -- A click goes to what is on screen, so the order is put right before Hyprland
--- picks the window under the pointer. If the click then raised the maximized
--- window above them all, it landed on the maximized window, which comes forward.
+-- picks the window under the pointer. If the click then raised a maximized or
+-- fullscreen window above them all, it landed on that window, which comes forward.
 local function before_click()
   for _, window in ipairs(hl.get_windows()) do
-    if maximized_on_floating_workspace(window) then
+    if maximized_on_floating_workspace(window) or fullscreen_on_floating_workspace(window) then
       keep_over(window)
     end
   end
 
   hl.timer(function()
     local window = hl.get_active_window()
-    if maximized_on_floating_workspace(window) then
+    local maximized = maximized_on_floating_workspace(window)
+    if maximized or fullscreen_on_floating_workspace(window) then
       local over, under = drawn_over(window)
       if #over > 0 and under == #over then
-        bring_forward(window)
+        if maximized then
+          bring_forward(window)
+        else
+          cover(window)
+        end
       end
     end
   end, { type = "oneshot", timeout = 1 })
 end
 
--- A maximized window the user brings forward, with a click, the dock or Alt +
--- Tab, comes to the front (and restores its maximize). One that its app asked
--- focus for, as an app does right after opening a link in the browser, leaves
--- the windows over it there without maximizing it again.
+-- A maximized or fullscreen window the user brings forward, with a click, the
+-- dock or Alt + Tab, comes to the front (and restores its maximize). One that
+-- its app asked focus for, as an app does right after opening a link in the
+-- browser, leaves the windows over it there without maximizing it again.
 --
 -- Hyprland marks a window urgent as it grants it focus on request, and does the
 -- same when another app sends for it, as the browser is when a link is opened
@@ -598,7 +622,7 @@ local function on_moved(_, workspace)
 end
 
 local function on_active(window, reason)
-  if not maximized_on_floating_workspace(window) then
+  if not maximized_on_floating_workspace(window) and not fullscreen_on_floating_workspace(window) then
     return
   end
 
@@ -607,14 +631,22 @@ local function on_active(window, reason)
   local asked = asked_for_focus == window.address or FELL[reason] or minimizing
   hl.timer(function()
     local active = hl.get_active_window()
-    if not active or active.address ~= window.address or not maximized_on_floating_workspace(window) then
+    if not active or active.address ~= window.address then
       return
     end
 
-    if asked then
-      keep_over(window)
-    else
-      bring_forward(window)
+    if maximized_on_floating_workspace(window) then
+      if asked then
+        keep_over(window)
+      else
+        bring_forward(window)
+      end
+    elseif fullscreen_on_floating_workspace(window) then
+      if asked then
+        keep_over(window)
+      else
+        cover(window)
+      end
     end
   end, { type = "oneshot", timeout = 1 })
 end
@@ -628,6 +660,8 @@ function o.bring_forward(address)
   local window, active = hl.get_window("address:" .. address), hl.get_active_window()
   if active and window and active.address == window.address and maximized_on_floating_workspace(window) then
     bring_forward(window)
+  elseif fullscreen_on_floating_workspace(window) then
+    cover(window)
   end
 end
 
@@ -666,7 +700,6 @@ local function watch()
 
   hl.on("window.open", function(window)
     claim_opened(window)
-    unmaximize_others(window)
     arrange({ window })
   end)
 
