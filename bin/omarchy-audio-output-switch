@@ -43,6 +43,14 @@ if [[ -z $next_sink_name ]]; then
   exit 1
 fi
 
+# An HDMI/DP sink can be named after another monitor; the one its port reports
+# is the one it plays to.
+display=$(omarchy-audio-output-displays 2>/dev/null |
+  awk -F'\t' -v sink="$next_sink_name" '$1 == sink { print $4; exit }')
+if [[ -n $display ]]; then
+  next_sink_description=$display
+fi
+
 # A tuning sink sits at a fixed 100% and unmuted while real loudness lives on the
 # physical sink beneath it, so read the level from whichever sink actually carries
 # it or the OSD contradicts the volume keys.
