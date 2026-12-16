@@ -265,8 +265,7 @@ Item {
     onTriggered: root.flushNoAnimUnsets()
   }
 
-  // A window the dock brings forward lands on top of the others, focused; a
-  // minimized one first comes back to the workspace it came from.
+  // A minimized window first comes back to the workspace it came from.
   function bringForward(window) {
     var address = String(window.address || "").trim()
     if (address && address.indexOf("0x") !== 0) address = "0x" + address
@@ -285,7 +284,13 @@ Item {
       scheduleNoAnimUnset(address)
     }
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
-    Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
+    // Raising a tiled window also changes the order cycle_next walks.
+    Hyprland.dispatch(`function()
+      local window = hl.get_window("address:${address}")
+      if window and window.floating then
+        hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = window }))
+      end
+    end`)
     // A maximized window on a floating workspace comes in front of the windows
     // drawn over it, which focus alone misses when it has the focus already.
     Util.execDetached("hyprctl eval " + Util.shellQuote("o.bring_forward(\"" + address + "\")"))
