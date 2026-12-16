@@ -634,6 +634,17 @@ settle()
 events["window.active"][1](first)
 settle()
 assert(first.fullscreen == 0, "a window was maximized again after the one in front was brought back to its own size")
+second.tags = { "omarchy-maximized" }
+first.tags = { "omarchy-maximized" }
+events["window.fullscreen"][1](second)
+settle()
+assert(not has_tag(second, "omarchy-maximized") and has_tag(first, "omarchy-maximized"),
+  "restoring one window to normal size cleared the waiting window maximize tag")
+hl.get_window = function() return focused end
+o.restore_switched_window(first.address)
+settle()
+assert(first.fullscreen == 1, "explicit selection of an already focused window skipped the maximize")
+first.fullscreen = 0
 -- Closing the maximized window keeps the maximize memory of the waiting one.
 first.tags = { "omarchy-maximized" }
 second.fullscreen = 0
@@ -654,9 +665,7 @@ events["window.active"][1](sent)
 settle()
 assert(sent.fullscreen == 1, "a window another app sent for came forward at its own size")
 sent.fullscreen, sent.tags = 0, {}
--- A maximized window minimized leaves its maximize, is moved to the store and
--- is maximized again there. The one waiting behind it is now in plain view at
--- its own size, and the minimized one comes back maximized.
+-- Minimizing one window must not forget any waiting window.
 first.fullscreen = 1
 table.insert(first.tags, "omarchy-maximized")
 table.insert(second.tags, "omarchy-maximized")
@@ -666,12 +675,46 @@ first.workspace = { id = -98, name = "special:minimized" }
 first.fullscreen = 1
 events["window.fullscreen"][1](first)
 settle()
-assert(not has_tag(second, "omarchy-maximized"), "a window left in view by a minimized one would be maximized when next focused")
+assert(has_tag(second, "omarchy-maximized"), "minimizing one window forgot the other maximize tag")
 assert(has_tag(first, "omarchy-maximized"), "a window minimized while maximized would come back at its own size")
 '; then
   fail "a window that lost its maximize to another one takes it back when brought forward"
 fi
 pass "a window that lost its maximize to another one takes it back when brought forward"
+
+# Alt+Tab over a fullscreen game fills the work area without evicting it.
+if ! run_lua '
+require("default.hypr.workspace-layouts")
+local app = window("0xa", 1, { floating = true, tags = { "omarchy-maximized" },
+  at = { x = 100, y = 150 }, size = { x = 800, y = 600 } })
+app.monitor.x, app.monitor.y = 0, 0
+local game = window("0xb", 1, { floating = true, fullscreen = 2 })
+local active = app
+hl.get_active_window = function() return active end
+hl.get_window = function() return app end
+local dispatch = hl.dispatch
+hl.dispatch = function(action)
+  if action.window == "address:0xa" then action.window = app end
+  if action.kind == "place" or action.kind == "fullscreen" then dispatch(action) end
+end
+hl.dsp.focus = function(spec) return spec end
+hl.dsp.window.alter_zorder = function(spec) return spec end
+local switcher = require("default.hypr.window-switcher")
+switcher.activate(app.address)()
+assert(game.fullscreen == 2 and app.fullscreen == 0, "Alt+Tab evicted the fullscreen game")
+assert(app.size.x == 2560 and app.size.y == 1410 and app.at.y == 30, "Alt+Tab left the app at its smaller size")
+active = game
+for _, handler in ipairs(state().subscriptions["window.active"]) do handler(game) end
+assert(app.size.x == 800 and app.size.y == 600 and app.at.x == 100, "the temporary fill lost the normal window size")
+active = app
+switcher.activate(app.address)()
+game.fullscreen = 0
+state().subscriptions["window.fullscreen"][1](game)
+assert(app.fullscreen == 1, "exiting the game left a temporary fill behind")
+'; then
+  fail "switching over a fullscreen game keeps both sizes"
+fi
+pass "switching over a fullscreen game keeps both sizes"
 
 # Apps with float rules of their own keep them on a floating workspace: the
 # open rule passes them over, so they open at their own size and the mode never
@@ -857,10 +900,14 @@ dispatched = {}
 monitor.active_special_workspace = nil
 local another = window("0x3", -98)
 another.workspace.name = store.name
+another.tags = { "omarchy-minimized-from-11" }
+hl.get_workspace = function(id)
+  if id == 11 then return { id = 11, monitor = { id = 1 } } end
+end
 active = another
 focused(another)
 settle()
-assert(another.workspace.id == 2, "a second minimized window stayed in the store")
+assert(another.workspace.id == 11, "a minimized window followed focus to another monitor")
 for _, action in ipairs(dispatched) do
   assert(action.kind ~= "toggle", "a store Hyprland had already closed was toggled back open")
 end
@@ -869,6 +916,13 @@ end
 -- before the one asked for, and is not done until both are reported.
 dispatched = {}
 monitor.active_special_workspace = store
+o.workspaces = { monitor_for = function(id)
+  if id == 12 then return { active_workspace = { id = 14 } } end
+end }
+another.tags = { "omarchy-minimized-from-12" }
+assert(o.minimized_workspace(another, "2") == "14", "a closed workspace lost its monitor")
+another.tags = { "omarchy-minimized-from-21" }
+assert(o.minimized_workspace(another, "2") == "2", "a disconnected monitor stranded a window")
 local last = window("0x4", -98)
 last.workspace.name = store.name
 local asked = window("0x5", -98)

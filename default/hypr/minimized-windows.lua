@@ -1,5 +1,5 @@
 -- Minimized windows wait on special:minimized, a store the dock brings them
--- back from onto the workspace in front of the user. The store is never meant
+-- back from onto their original workspace. The store is never meant
 -- to be looked at. Anything else that focuses a minimized window, such as an
 -- app asking to be brought forward when a link opens in it, has Hyprland show
 -- the whole store over the screen instead: the window stays above everything,
@@ -24,8 +24,29 @@ local function showing_store(monitor)
   return special ~= nil and special.name == STORE_WORKSPACE
 end
 
--- The dock's own steps: onto the workspace in front, without animating in,
--- focused and on top.
+-- Restoring a minimized window should not carry it across screens. An empty
+-- workspace can disappear while its last window is minimized. In that case
+-- use the current workspace on the same output, if it is still connected.
+function o.minimized_workspace(window, fallback)
+  for _, tag in ipairs(window and window.tags or {}) do
+    local id = tonumber(tag:match("^omarchy%-minimized%-from%-(%d+)$"))
+    if id and id > 0 then
+      local workspace = hl.get_workspace(id)
+      if workspace and workspace.monitor then
+        return tostring(id)
+      end
+
+      local monitor = o.workspaces.monitor_for(id)
+      local active = monitor and monitor.active_workspace
+      if active and active.id > 0 then
+        return tostring(active.id)
+      end
+    end
+  end
+
+  return fallback
+end
+
 function M.bring_back(window)
   local monitor = hl.get_active_monitor()
   local workspace = monitor and monitor.active_workspace
@@ -34,7 +55,7 @@ function M.bring_back(window)
   end
 
   hl.dispatch(hl.dsp.window.set_prop({ prop = "no_anim", value = "1", window = window }))
-  hl.dispatch(hl.dsp.window.move({ workspace = tostring(workspace.id), window = window }))
+  hl.dispatch(hl.dsp.window.move({ workspace = o.minimized_workspace(window, tostring(workspace.id)), window = window }))
 
   -- Hyprland closes the store once its last window leaves; one still holding
   -- other minimized windows would stay over the screen.

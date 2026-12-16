@@ -266,7 +266,7 @@ Item {
   }
 
   // A window the dock brings forward lands on top of the others, focused; a
-  // minimized one first comes back to the workspace in front of the user.
+  // minimized one first comes back to the workspace it came from.
   function bringForward(window) {
     var address = String(window.address || "").trim()
     if (address && address.indexOf("0x") !== 0) address = "0x" + address
@@ -281,7 +281,7 @@ Item {
       if (!(workspace >= 1)) return
       // A restored window is simply there again, without animating in.
       Hyprland.dispatch("hl.dsp.window.set_prop({ prop = \"no_anim\", value = \"1\", " + target + " })")
-      Hyprland.dispatch("hl.dsp.window.move({ workspace = \"" + workspace + "\", " + target + " })")
+      Hyprland.dispatch("hl.dsp.window.move({ workspace = o.minimized_workspace(hl.get_window(\"address:" + address + "\"), \"" + workspace + "\"), " + target + " })")
       scheduleNoAnimUnset(address)
     }
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")

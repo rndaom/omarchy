@@ -395,32 +395,35 @@ local function claim_opened(window)
   end
 end
 
--- A window that lost its maximize to another one waits behind it, and keeps the
--- tag. One that left it with nothing else there taking its place is at its own
--- size in plain view, and so is every window that was waiting behind it, so they
--- all give the tag up. Hyprland takes the maximize from one window before it
--- gives it to the next, so this is asked once both have happened.
---
--- The workspace is the one the window was on when it left its maximize: one
--- minimized while maximized is on its way to the store, maximized again there,
--- by the time this is asked.
-local function forget_maximized(id)
-  if not floating_workspace(id) then
+-- Hyprland clears the old maximize before setting the new one. After
+-- that handoff only an explicit restore should forget the window's tag.
+local function forget_maximized(window, id)
+  if not floating_workspace(id) or not window.workspace or window.workspace.id ~= id
+    or not has_tag(window, MAXIMIZED_TAG) then
     return
   end
 
-  local windows = hl.get_workspace_windows(tostring(id))
-  for _, other in ipairs(windows) do
+  for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
     if (other.fullscreen or 0) ~= 0 then
       return
     end
   end
 
-  for _, other in ipairs(windows) do
-    if has_tag(other, MAXIMIZED_TAG) then
-      set_maximized(other, false)
-    end
-  end
+  set_maximized(window, false)
+end
+
+-- A real maximize would evict a fullscreen game. Fill the work area above
+-- it temporarily, keeping the window's normal size for its next restore.
+local over_game = {}
+
+local function undo_fill(window)
+  local box = over_game[window.address]
+  over_game[window.address] = nil
+  if not box or not window.floating or window.fullscreen ~= 0 or not window.monitor then return end
+  if window.monitor.name ~= box.monitor then return end
+
+  hl.dispatch(hl.dsp.window.resize({ x = box.w, y = box.h, relative = false, window = window }))
+  hl.dispatch(hl.dsp.window.move({ x = box.x, y = box.y, relative = false, window = window }))
 end
 
 -- A window waiting behind a maximized one is maximized again when the user
@@ -434,11 +437,33 @@ local function restore_maximized(window)
 
   for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
     if (other.fullscreen or 0) >= 2 then
+      if window.floating and window.monitor then
+        over_game[window.address] = over_game[window.address] or {
+          x = window.at.x, y = window.at.y, w = window.size.x, h = window.size.y, monitor = window.monitor.name,
+        }
+        require("default.hypr.pop").fit(window, true, true)
+      end
       return
     end
   end
 
+  undo_fill(window)
   hl.dispatch(hl.dsp.window.fullscreen({ mode = "maximized", action = "set", window = window }))
+end
+
+-- Alt+Tab is an explicit selection, even if the app just requested focus
+-- itself or Hyprland already considers the selected window active.
+function o.restore_switched_window(address)
+  hl.timer(function()
+    local active = hl.get_active_window()
+    if not active or active.address ~= address or not active.workspace or active.workspace.id < 1 then return end
+    if has_tag(active, MAXIMIZED_TAG) then
+      restore_maximized(active)
+    elseif active.floating then
+      require("default.hypr.pop").fit(active, false)
+    end
+    if o.bring_forward then o.bring_forward(address) end
+  end, { type = "oneshot", timeout = 1 })
 end
 
 -- A window opening over a maximized one floats over it at its own size, and the
@@ -748,7 +773,12 @@ local function restore_from_minimized(window)
     for _, tag in ipairs(window.tags or {}) do
       if tag == MINIMIZED_TAG .. mode then
         hl.dispatch(hl.dsp.window.tag({ tag = "-" .. tag, window = window }))
-        hl.dispatch(hl.dsp.window.fullscreen({ mode = mode, action = "set", window = window }))
+        if mode == "maximized" and window.workspace and floating_workspace(window.workspace.id) then
+          set_maximized(window, true)
+          restore_maximized(window)
+        else
+          hl.dispatch(hl.dsp.window.fullscreen({ mode = mode, action = "set", window = window }))
+        end
         break
       end
     end
@@ -815,15 +845,34 @@ local function watch()
     hl.timer(function()
       arrange({ window })
       if left and window.mapped then
-        forget_maximized(left)
+        forget_maximized(window, left)
+      end
+      -- The game can exit while the window over it still has focus.
+      local active = left and next(over_game) and hl.get_active_window()
+      if active and over_game[active.address] and active.workspace and active.workspace.id == left then
+        restore_maximized(active)
       end
     end, { type = "oneshot", timeout = 1 })
+  end)
+  hl.on("window.close", function(window)
+    if window and window.address then over_game[window.address] = nil end
   end)
   hl.on("window.urgent", on_urgent)
 
   -- Focus is still moving when this fires. Let it land first: a window leaving
   -- the minimized ones passes focus to the one beneath it on its way back.
   hl.on("window.active", function(window)
+    if window and (window.fullscreen or 0) >= 2 and window.workspace and next(over_game) then
+      local id = window.workspace.id
+      hl.timer(function()
+        local active = hl.get_active_window()
+        if active and active.address == window.address and (active.fullscreen or 0) >= 2 then
+          for _, other in ipairs(hl.get_workspace_windows(tostring(id))) do
+            if over_game[other.address] then undo_fill(other) end
+          end
+        end
+      end, { type = "oneshot", timeout = 1 })
+    end
     if window and has_tag(window, MAXIMIZED_TAG) and asked_for_focus ~= window.address then
       hl.timer(function()
         local active = hl.get_active_window()

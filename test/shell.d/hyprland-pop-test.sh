@@ -17,6 +17,7 @@ hl = {
   plugin = {},
   dsp = {
     window = {
+      resize = function(args) return { resize = args } end,
       center = function(args) return { center = args.window } end,
       move = function(args) return { move = args } end,
     },
@@ -61,10 +62,14 @@ assert(#moved == 1 and moved[1].move.x == 1898 and moved[1].move.y == 1028 and m
   "a window carried off the bottom of a smaller screen is moved just far enough to be on it")
 
 moved = move({ at = { x = 1080, y = 600 }, size = { x = 2400, y = 1400 } }, portrait, landscape)
-assert(moved[1].move.x == 1082 and moved[1].move.y == 712, "a window larger than the screen keeps its top-left corner on it, below the bar")
+assert(moved[1].resize.x == 1916 and moved[1].resize.y == 1050, "an oversized window is shrunk on both axes")
+assert(moved[2].move.x == 1082 and moved[2].move.y == 712, "a resized window lands below the bar")
 
 -- A floating workspace draws its titlebar above the window, outside its position.
 hl.plugin.hyprbars, config["plugin.hyprbars.bar_height"] = {}, 30
+moved = move({ tags = { "omarchy-floating-workspace" }, at = { x = 1595, y = 693 }, size = { x = 1076, y = 1862 } }, portrait, landscape)
+assert(moved[1].resize.x == 1076 and moved[1].resize.y == 1020 and moved[2].move.y == 742,
+  "a portrait-sized window keeps its width and fits the landscape work area including its titlebar")
 moved = move({ tags = { "omarchy-floating-workspace" }, at = { x = 1500, y = 600 } }, portrait, landscape)
 assert(moved[1].move.x == 1500 and moved[1].move.y == 742, "a window with a titlebar lands with the titlebar below the bar")
 moved = move({ at = { x = 1500, y = 600 } }, portrait, landscape, {

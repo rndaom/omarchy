@@ -40,10 +40,6 @@ local function window_at(address)
   return nil
 end
 
--- A minimized window comes back onto the workspace in front of the user, the
--- way the dock brings it back. Like the dock, it stays put when that workspace
--- is a named one, and the switch goes no further: focusing it where it is
--- would only open the minimized windows' special workspace.
 local function bring_back_minimized(window)
   local monitor = hl.get_active_monitor()
   local workspace = monitor and monitor.active_workspace
@@ -53,7 +49,7 @@ local function bring_back_minimized(window)
 
   hl.dispatch(hl.dsp.window.set_prop({ prop = "no_anim", value = "1", window = window }))
   hl.dispatch(hl.dsp.window.tag({ tag = "+" .. RESTORING_TAG, window = window }))
-  hl.dispatch(hl.dsp.window.move({ workspace = tostring(workspace.id), window = window }))
+  hl.dispatch(hl.dsp.window.move({ workspace = o.minimized_workspace(window, tostring(workspace.id)), window = window }))
   hl.timer(function()
     animate_again(window)
   end, { type = "oneshot", timeout = 400 })
@@ -68,7 +64,7 @@ end
 function M.activate(...)
   local addresses = { ... }
   return function()
-    for _, address in ipairs(addresses) do
+    for index, address in ipairs(addresses) do
       local target = window_at(address)
       if target then
         if target.workspace and target.workspace.name == MINIMIZED_WORKSPACE and not bring_back_minimized(target) then
@@ -76,6 +72,7 @@ function M.activate(...)
         end
         hl.dispatch(hl.dsp.focus({ window = target }))
         hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = target }))
+        if index == #addresses then o.restore_switched_window(address) end
       end
     end
   end

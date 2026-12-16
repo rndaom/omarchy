@@ -300,6 +300,11 @@ local function regular(workspace)
   return workspace and not workspace.special and workspace.id > 0
 end
 
+function M.monitor_for(id)
+  local monitors = connected()
+  return owner(id, monitors, assign(monitors))
+end
+
 -- The workspace id of a slot on a monitor.
 function M.workspace_id(monitor, slot)
   local by_connector = assign(connected())
