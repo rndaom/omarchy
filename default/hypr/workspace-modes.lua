@@ -577,9 +577,12 @@ end
 -- pointer, and if the click then raised a fullscreen window above them all, it
 -- landed on that window, which comes forward.
 --
--- A click is also when a maximized window dragged or resized by hand is found
--- out, and a click on a maximized window brings its dialogs back over it.
+-- A click on a maximized window brings its dialogs back over it, and a button
+-- held and let go is how a maximized window dragged or resized by hand is found
+-- out; window-snap.lua tells how.
 local function before_click()
+  require("default.hypr.window-snap").button(true)
+
   for _, window in ipairs(hl.get_windows()) do
     if fullscreen_on_floating_workspace(window) then
       keep_over(window)
@@ -603,6 +606,10 @@ local function before_click()
       raise_dialogs(window)
     end
   end, { type = "oneshot", timeout = 1 })
+end
+
+local function after_click()
+  require("default.hypr.window-snap").button(false)
 end
 
 -- A window the user brings forward, with a click, the dock or Alt + Tab, comes
@@ -893,6 +900,7 @@ local function watch()
   hl.on("window.active", track_focus)
   for button = 272, 276 do
     hl.bind("mouse:" .. button, before_click, { non_consuming = true, ignore_mods = true })
+    hl.bind("mouse:" .. button, after_click, { release = true, non_consuming = true, ignore_mods = true })
   end
 end
 

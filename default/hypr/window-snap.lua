@@ -15,7 +15,8 @@
 -- whatever their order, so a second maximized window took the first one's size
 -- away, and what was on screen stopped matching what a click reached. A tag
 -- marks the window as maximized and another holds the box it was given, so one
--- moved or resized by hand since is simply floating again.
+-- moved or resized by hand since is simply floating again, and one moved by
+-- anything else is put back.
 
 local modes = require("default.hypr.workspace-modes")
 
@@ -36,8 +37,12 @@ local M = {}
 -- Where a snapped window was when it was maximized, to go back to.
 local before = {}
 
--- Counts the monitor changes whose windows are still to be fitted again.
-local rearranging = 0
+-- The box a maximized window was found in when it was last filled again.
+local refused = {}
+
+-- Whether a mouse button is down, where the pointer was when it went down, and
+-- whether it has just come up somewhere else.
+local held, pressed_at, dropped = false, nil, false
 
 local function sides(value)
   if type(value) == "number" then
@@ -276,6 +281,7 @@ end
 local function release(window)
   leave_slot(window)
   before[window.address] = nil
+  refused[window.address] = nil
 
   if tag_value(window, MAXIMIZED_TAG) or tag_value(window, FILL_TAG) then
     set_tag(window, FILL_TAG, nil)
@@ -420,13 +426,19 @@ local function fill(window, monitor, keep)
   drag_size(window, kept and kept.box)
 end
 
+local snap
+
 -- Whether a window tagged as maximized still is. Nothing tells when a window
--- is dragged or resized, so it is judged by where it stands: still in its box,
--- it is fitted to its screen again if that changed; back at its own size, its
--- app put it there unasked and it is filled again; anywhere else, it was moved
--- or resized by hand and floats again. One Hyprland moved with its monitors
--- fills the screen it landed on, wherever that left it.
-local function settle(window, carried)
+-- is moved or resized, so it is judged by where it stands. Out of its box while
+-- a mouse button is down, it is being dragged or resized by hand, and once the
+-- button comes up it floats again. So does one out of its box at its own size:
+-- the titlebar plugin takes a press on a titlebar before any binding sees it,
+-- and gives a window dragged away its own size back. Anything else that moved
+-- it has it filled again: its app, as an X11 app may place itself, its monitors
+-- or the bar. One that will not take the size, as a dialog with a largest size
+-- will not, is found where it was left the time before and goes back to its
+-- own size.
+local function settle(window)
   if tag_value(window, MAXIMIZED_TAG) ~= "" or (window.fullscreen or 0) ~= 0 or not snappable(window) then
     return false
   end
@@ -441,14 +453,24 @@ local function settle(window, carried)
     return true
   end
 
-  local now, kept = box_of(window), kept_size(window)
-  if not carried and rearranging == 0 and not same(from_corner(now, monitor), stored)
-    and not (kept and same(now, kept.box)) then
+  local now = box_of(window)
+  local moved = not same(from_corner(now, monitor), stored)
+  local kept = kept_size(window)
+  local own_size = kept ~= nil and now.w == kept.box.w and now.h == kept.box.h
+
+  if moved and held then
+    return true
+  elseif moved and (dropped or own_size) then
     release(window)
     keep_size(window, nil)
     drag_size(window, nil)
     return false
+  elseif moved and refused[window.address] == encode(now) then
+    snap(window, { action = "restore" }, monitor)
+    return false
   end
+
+  refused[window.address] = moved and encode(now) or nil
 
   local box = fill_box(modes.usable_area(monitor), tonumber(left), tonumber(top))
   if not same(now, box) then
@@ -460,7 +482,7 @@ local function settle(window, carried)
 end
 
 function M.maximized(window)
-  return settle(window, false)
+  return settle(window)
 end
 
 function M.maximize(window)
@@ -468,8 +490,6 @@ function M.maximize(window)
     fill(window, monitor_of(window), true)
   end
 end
-
-local snap
 
 -- A window maximized from a half goes back to it, and any other to its own size.
 function M.unmaximize(window)
@@ -707,39 +727,90 @@ end
 hl.on("window.close", function(window)
   if window and window.address then
     before[window.address] = nil
+    refused[window.address] = nil
   end
 end)
 
-local function settle_all(carried)
+local function settle_all()
   for _, window in ipairs(hl.get_windows({ tag = MAXIMIZED_TAG })) do
-    settle(window, carried)
+    settle(window)
   end
 end
 
+local function settle_soon(timeout)
+  hl.timer(settle_all, { type = "oneshot", timeout = timeout or 1 })
+end
+
+-- A mouse button going down or coming up. A maximized window out of its box
+-- when the button comes up was dragged or resized if the pointer travelled.
+-- Hyprland gives the focus back as the button comes up, which has the windows
+-- looked at before the timer does.
+function M.button(down)
+  local at = hl.get_cursor_pos()
+
+  if down then
+    held, pressed_at = true, at
+    return
+  end
+
+  dropped = pressed_at ~= nil and at ~= nil
+    and (math.abs(at.x - pressed_at.x) > TOLERANCE or math.abs(at.y - pressed_at.y) > TOLERANCE)
+  held, pressed_at = false, nil
+
+  hl.timer(function()
+    settle_all()
+    dropped = false
+  end, { type = "oneshot", timeout = 1 })
+end
+
+-- A maximized window that is tiled is no longer maximized, and has its own
+-- size back when it floats again. The box it filled is left on it until then,
+-- to tell it from a window that was tiled all along.
+hl.on("window.update_state", function(window, changes)
+  if not window or not changes or changes.float == nil or (window.fullscreen or 0) >= 2 then
+    return
+  end
+
+  local maximized = tag_value(window, MAXIMIZED_TAG) ~= nil
+  if not changes.float and maximized then
+    before[window.address] = nil
+    refused[window.address] = nil
+    mark(window, false)
+  elseif changes.float and not maximized and tag_value(window, FILL_TAG) then
+    set_tag(window, FILL_TAG, nil)
+
+    local monitor = monitor_of(window)
+    if snappable(window) and monitor then
+      set_box(window, restored_box(window, monitor, work_area(monitor), frame(window)))
+    end
+    keep_size(window, nil)
+    drag_size(window, nil)
+  end
+end)
+
 -- A monitor added, removed, resized or moved changes the screen a maximized
--- window fills, and can move the window with it.
-for _, event in ipairs({ "workspace.move_to_monitor", "monitor.layout_changed", "monitor.added", "monitor.removed" }) do
+-- window fills, and can move the window with it. The bar coming or going
+-- changes it too.
+for _, event in ipairs({
+  "workspace.move_to_monitor", "monitor.layout_changed", "monitor.added", "monitor.removed",
+  "layer.opened", "layer.closed",
+}) do
   hl.on(event, function()
-    rearranging = rearranging + 1
-    hl.timer(function()
-      rearranging = rearranging - 1
-      settle_all(true)
-    end, { type = "oneshot", timeout = 1 })
+    settle_soon()
   end)
 end
 
--- The bar coming or going changes it too.
-for _, event in ipairs({ "layer.opened", "layer.closed" }) do
-  hl.on(event, function()
-    hl.timer(function()
-      settle_all(false)
-    end, { type = "oneshot", timeout = 1 })
-  end)
+-- The bar hides by giving up its edge of the screen, which Hyprland tells
+-- nothing of and takes up a frame or more later, so the shell says when.
+function M.refit()
+  settle_soon(60)
+  settle_soon(400)
 end
 
 o.window_snap = M.snap
 o.window_snap_to = M.snap_to
 o.window_maximize = M.set_maximized
 o.window_maximize_toggle = M.toggle_maximized
+o.window_refit = M.refit
 
 return M

@@ -653,8 +653,9 @@ hl = {
     table.insert(handlers[event], callback)
   end,
   bind = function(keys, callback, options)
-    binds[keys] = { callback = callback, options = options }
+    binds[options and options.release and keys .. ":release" or keys] = { callback = callback, options = options }
   end,
+  get_cursor_pos = function() return { x = 0, y = 0 } end,
   -- Hyprland runs a timer once the event that set it is handled.
   timer = function(callback) table.insert(timers, callback) end,
   get_active_workspace = function() return { id = 3 } end,

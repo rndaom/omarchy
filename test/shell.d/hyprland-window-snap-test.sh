@@ -19,6 +19,7 @@ package.path = os.getenv("ROOT") .. "/?.lua;" .. package.path
 dispatched = {}
 timers = {}
 active = nil
+pointer = { x = 0, y = 0 }
 floating_ids = { [1] = true }
 
 package.loaded["default.hypr.workspace-modes"] = {
@@ -84,6 +85,7 @@ hl = {
   exec_cmd = function(command) dispatched[#dispatched + 1] = { exec = command } end,
   timer = function(fn) timers[#timers + 1] = fn end,
   get_active_window = function() return active end,
+  get_cursor_pos = function() return { x = pointer.x, y = pointer.y } end,
   get_config = function(name)
     if name == "general.border_size" then return 2 end
     if name == "general.gaps_out" then return { top = 10, right = 10, bottom = 10, left = 10 } end
@@ -214,10 +216,20 @@ check(maximized() and window.fullscreen == 0, "a maximized window does not take 
 check(window.at.x == 2 and window.at.y == 26 and window.size.x == 1916 and window.size.y == 1052, "a maximized window fills its screen up to its border")
 o.window_maximize("0xabc", "unset", true)
 check(maximized(), "an app cannot take its window out of maximize")
-window.at = { x = 600, y = 500 }
-check(not snap.maximized(window) and not maximized(), "a maximized window moved by hand floats again")
+window.at, window.size = { x = 600, y = 500 }, { x = 1000, y = 700 }
+check(snap.maximized(window) and window.at.y == 26 and window.size.x == 1916, "a maximized window its app moved fills its screen again")
+snap.button(true)
+window.size = { x = 1916, y = 700 }
+check(snap.maximized(window) and window.size.y == 700, "a window is left alone while it is resized by hand")
+pointer.y = 400
+snap.button(false)
+check(not snap.maximized(window) and not maximized() and window.size.y == 700, "a maximized window resized by hand floats again")
+for _, fn in ipairs(timers) do fn() end
+window.at, window.size = { x = 400, y = 300 }, { x = 900, y = 600 }
+o.window_maximize("0xabc", "toggle")
+window.at, window.size = { x = 600, y = 500 }, { x = 900, y = 600 }
+check(not snap.maximized(window) and not maximized(), "a maximized window dragged away at its own size floats again")
 window.at = { x = 400, y = 300 }
-window.size = { x = 900, y = 600 }
 snap.snap_to("0xabc", "left")
 local left = { x = window.at.x, w = window.size.x }
 o.window_maximize("0xabc", "toggle")

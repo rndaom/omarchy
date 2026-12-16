@@ -683,8 +683,12 @@ queued = nil
 assert(stacked(first) > stacked(second), "an app taking the focus back hid the window the user went to")
 assert(hl.get_active_window() == first, "an app taking the focus back kept it from behind the window in front")
 
--- Dragged or resized by hand, a window is no longer maximized.
+-- Moved by its app, a window fills its screen again. Dragged away, which gives
+-- it its own size back, it is no longer maximized.
 first.at = { x = 300, y = 300 }
+saw_focus(first, 16)
+assert(fills(first), "a maximized window its app moved was left out of place")
+first.at, first.size = { x = 300, y = 300 }, { x = 800, y = 600 }
 saw_focus(first, 16)
 assert(not has_tag(first, "omarchy-maximized"), "a window moved by hand still counted as maximized")
 assert(fills(second) and fills(third), "moving one window by hand took the maximize of the others")
