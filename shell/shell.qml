@@ -30,6 +30,13 @@ ShellRoot {
   property BarWidgetRegistry barWidgetRegistry: BarWidgetRegistry { }
   property AppLibrary appLibrary: AppLibrary { shell: shell; deferStartupScans: shell.startupDeferring }
   property BrightnessKeys brightnessKeys: BrightnessKeys { host: shell }
+  // Events Hyprland stopped sending only come back with a new shell.
+  property HyprlandEventWatch hyprlandEventWatch: HyprlandEventWatch {
+    onDropped: {
+      console.warn("omarchy-shell lost Hyprland's event socket; restarting")
+      Quickshell.execDetached(["omarchy-restart-shell"])
+    }
+  }
   property BackgroundSwitch backgroundSwitch: BackgroundSwitch { intro: shell.bootIntro }
   property ShutdownCover shutdownCover: ShutdownCover { }
 

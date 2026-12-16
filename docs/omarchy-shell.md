@@ -14,6 +14,8 @@ IPC is the canonical way for CLIs to talk to a running shell —
 (`-q` makes it quiet best-effort; `OMARCHY_SHELL_IPC_TIMEOUT` bounds the
 wait).
 
+The shell restarts itself in one case. Hyprland closes an event client that falls too far behind, such as a shell stalled by a saturated disk, and Quickshell does not connect again, which leaves the window list, workspaces and focus frozen. `shell/services/HyprlandEventWatch.qml` keeps a connection of its own to the event socket, and when that one is closed while Hyprland is still accepting connections, the shell runs `omarchy-restart-shell`. A restart refused because the session is locked is tried again every minute.
+
 ## Plugin manifest
 
 ```json
