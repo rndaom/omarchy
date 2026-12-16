@@ -493,6 +493,9 @@ Item {
         Hyprland.refreshWorkspaces()
         Hyprland.refreshToplevels()
       }
+      // Nor do they follow a window's tags, so window-snap.lua tells of each
+      // window maximized or restored on a floating workspace.
+      else if (name === "custom" && String(event.data) === "omarchy-maximized") Hyprland.refreshToplevels()
     }
   }
 

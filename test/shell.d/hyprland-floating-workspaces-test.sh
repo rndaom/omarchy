@@ -231,7 +231,8 @@ local placed = {}
 local active = { id = 1 }
 local titlebars_installed = os.getenv("TITLEBARS_INSTALLED") == "1"
 
-local monitor = { width = 2560, height = 1440, scale = 1, transform = 0, reserved = { left = 0, right = 0, top = 30, bottom = 0 } }
+local monitor = { name = "DP-1", x = 0, y = 0, width = 2560, height = 1440, scale = 1, transform = 0, reserved = { left = 0, right = 0, top = 30, bottom = 0 } }
+local focused_window = nil
 
 function window(address, workspace, options)
   options = options or {}
@@ -268,8 +269,34 @@ io.open = function(path, mode)
   return real_open(path, mode)
 end
 
+local function by_address(selector)
+  for _, candidate in ipairs(all) do
+    if "address:" .. candidate.address == selector then
+      return candidate
+    end
+  end
+end
+
+-- The order windows are drawn in, bottom to top.
+function stacked(target)
+  for index, candidate in ipairs(all) do
+    if candidate == target then
+      return index
+    end
+  end
+end
+
+function focus_window(target)
+  focused_window = target
+end
+
+function all_windows()
+  return all
+end
+
 hl = {
-  get_active_window = function() end,
+  get_active_window = function() return focused_window end,
+  get_window = by_address,
   workspace_rule = function() end,
   window_rule = function(rule) table.insert(rules, rule) end,
   get_workspace_windows = function(selector)
@@ -292,7 +319,24 @@ hl = {
   end,
   dispatch = function(action)
     local target = action.window
-    if action.kind == "place" then
+    if type(target) == "string" then
+      target = by_address(target)
+    end
+    if action.kind == "event" then
+      return
+    elseif action.kind == "focus" then
+      focused_window = target
+    elseif action.kind == "zorder" then
+      table.remove(all, stacked(target))
+      table.insert(all, action.mode == "top" and #all + 1 or 1, target)
+    elseif action.kind == "place" and action.direction then
+      -- Hyprland pushes a floating window against an edge of what the bar leaves.
+      if action.direction == "up" then
+        target.at = { x = target.at.x, y = target.monitor.y + target.monitor.reserved.top }
+      else
+        target.at = { x = target.monitor.x + target.monitor.reserved.left, y = target.at.y }
+      end
+    elseif action.kind == "place" then
       placed[target.address] = true
       if action.relative == false then
         target[action.geometry] = { x = action.x, y = action.y }
@@ -326,7 +370,10 @@ hl = {
       center = function(spec) spec.kind = "place" return spec end,
       move = function(spec) spec.kind = "place" spec.geometry = "at" return spec end,
       fullscreen = function(spec) spec.kind = "fullscreen" return spec end,
+      alter_zorder = function(spec) spec.kind = "zorder" return spec end,
     },
+    focus = function(spec) spec.kind = "focus" return spec end,
+    event = function() return { kind = "event" } end,
   },
   on = function(event, callback)
     subscriptions[event] = subscriptions[event] or {}
@@ -424,7 +471,8 @@ local first = window("0x1", 1)
 local dialog = window("0x2", 1, { floating = true })
 local own_layout = window("0x3", 2)
 local scratch = window("0x4", -98)
-local fullscreen = window("0x5", 3, { fullscreen = 1 })
+local fullscreen = window("0x5", 3, { fullscreen = 2 })
+local maximized = window("0x6", 3, { fullscreen = 1 })
 require("default.hypr.workspace-layouts")
 local s = state()
 
@@ -439,6 +487,9 @@ assert(not has_tag(own_layout, "omarchy-floating-workspace"), "a tiled window go
 assert(not scratch.floating and #scratch.tags == 0, "a window on a special workspace was touched")
 assert(not fullscreen.floating, "a fullscreen window was floated")
 assert(has_tag(fullscreen, "omarchy-floating-workspace"), "a fullscreen window on a floating workspace got no titlebar tag")
+assert(maximized.floating and maximized.fullscreen == 0 and has_tag(maximized, "omarchy-maximized"),
+  "a window Hyprland had maximized kept the one maximize a workspace has")
+assert(maximized.at.y == 30 and maximized.size.x == 2560 and maximized.size.y == 1410, "a maximized window no longer fills its screen")
 
 -- Shadows only for windows on floating workspaces, when the user has none.
 assert(s.config["decoration.shadow.enabled"] == true, "floating windows got no shadows to tell them apart")
@@ -553,169 +604,124 @@ assert(alone.size.x == 921, "a window alone on its workspace floated at the size
 fi
 pass "a workspace floated all at once keeps its windows where they were tiled"
 
-# A maximized window on a floating workspace stays maximized when another app
-# opens a window there: the new one floats over it at its own size.
+# Hyprland keeps one maximized window a workspace, so on a floating workspace a
+# maximized window is a floating window that fills the screen, and any number of
+# them stay maximized whatever opens, closes or takes the focus around them.
 printf 'o.workspace_mode({ workspace = "1", mode = "floating" })\n' >"$modes_dir/1.lua"
 if ! run_lua '
 require("default.hypr.workspace-layouts")
-local maximized = window("0x1", 1, { floating = true, fullscreen = 1, tags = { "omarchy-mode-floated" } })
-local opening = window("0x2", 1, { floating = true, tags = { "omarchy-mode-opened*" } })
-state().subscriptions["window.open"][1](opening)
-assert(maximized.fullscreen == 1, "a maximized window lost its maximize when another opened on its floating workspace")
-assert(opening.fullscreen == 0 and opening.floating, "the new window did not open floating at its own size")
-'; then
-  fail "a new window on a floating workspace leaves a maximized one maximized"
-fi
-pass "a new window on a floating workspace leaves a maximized one maximized"
-
-# Hyprland keeps one maximized window a workspace, and maximizing a second one
-# gives the first its own size back, before the second is maximized. The first
-# is maximized again when the user brings it forward, or another app sends for
-# it, not when its app takes back the focus it just lost, and not after the
-# other was brought back to its own size by hand.
-if ! run_lua '
-local previous = window("0x0", 1, { floating = true, tags = { "omarchy-maximized" } })
-local focused = previous
-hl.get_active_window = function() return focused end
-require("default.hypr.workspace-layouts")
+require("default.hypr.window-snap")
 local events = state().subscriptions
-local queued = {}
-hl.timer = function(callback) table.insert(queued, callback) end
-local function settle()
-  while #queued > 0 do
-    table.remove(queued, 1)()
-  end
+local queued = nil
+hl.timer = function(callback)
+  if queued then table.insert(queued, callback) else callback() end
 end
-local first = window("0x1", 1, { floating = true, fullscreen = 1 })
-local second = window("0x2", 1, { floating = true })
-events["window.fullscreen"][1](first)
-settle()
--- The first focus change after a reload still remembers the window left behind.
-focused = first
-for _, handler in ipairs(events["window.active"]) do handler(first) end
-settle()
-focused = previous
-events["window.urgent"][1](previous)
-events["window.active"][1](previous)
-settle()
-assert(previous.fullscreen == 0, "a window took its maximize back immediately after a reload")
-previous.tags = {}
-first.fullscreen = 0
-events["window.fullscreen"][1](first)
-second.fullscreen = 1
-events["window.fullscreen"][1](second)
-settle()
--- Hyprland marks a window urgent as it grants it the focus its app asked for.
--- One that held the focus a moment ago is taking it back.
-local function saw_focus(target)
-  for _, handler in ipairs(events["window.active"]) do
-    handler(target)
-  end
-  settle()
+local function saw_focus(target, reason)
+  focus_window(target)
+  for _, handler in ipairs(events["window.active"]) do handler(target, reason) end
 end
-saw_focus(first)
-saw_focus(second)
-focused = first
-events["window.urgent"][1](first)
-events["window.active"][1](first)
-settle()
-assert(first.fullscreen == 0, "a window was maximized again when its app took the focus back")
-events["window.active"][1](first)
-focused = second
-settle()
-assert(first.fullscreen == 0, "a window was maximized again when focus only passed through it")
-focused = first
-events["window.active"][1](first)
-settle()
-assert(first.fullscreen == 1, "a window another one took its maximize from came forward at its own size")
-first.fullscreen, second.fullscreen = 0, 0
-events["window.fullscreen"][1](first)
-events["window.fullscreen"][1](second)
-settle()
-events["window.active"][1](first)
-settle()
-assert(first.fullscreen == 0, "a window was maximized again after the one in front was brought back to its own size")
-second.tags = { "omarchy-maximized" }
-first.tags = { "omarchy-maximized" }
-events["window.fullscreen"][1](second)
-settle()
-assert(not has_tag(second, "omarchy-maximized") and has_tag(first, "omarchy-maximized"),
-  "restoring one window to normal size cleared the waiting window maximize tag")
-hl.get_window = function() return focused end
-o.restore_switched_window(first.address)
-settle()
-assert(first.fullscreen == 1, "explicit selection of an already focused window skipped the maximize")
-first.fullscreen = 0
--- Closing the maximized window keeps the maximize memory of the waiting one.
-first.tags = { "omarchy-maximized" }
-second.fullscreen = 0
-events["window.fullscreen"][1](second)
-second.mapped = false
-settle()
-focused = first
-events["window.active"][1](first)
-settle()
-assert(first.fullscreen == 1, "closing a maximized window forgot the maximize of the waiting one")
-first.fullscreen, first.tags, second.mapped = 0, {}, true
--- One that never held the focus is sent for by another app, as the browser is
--- when a link is opened from a chat, and comes forward as the user asked.
-local sent = window("0x3", 1, { floating = true, tags = { "omarchy-maximized" } })
-focused = sent
-events["window.urgent"][1](sent)
-events["window.active"][1](sent)
-settle()
-assert(sent.fullscreen == 1, "a window another app sent for came forward at its own size")
-sent.fullscreen, sent.tags = 0, {}
--- Minimizing one window must not forget any waiting window.
-first.fullscreen = 1
-table.insert(first.tags, "omarchy-maximized")
-table.insert(second.tags, "omarchy-maximized")
-first.fullscreen = 0
-events["window.fullscreen"][1](first)
-first.workspace = { id = -98, name = "special:minimized" }
-first.fullscreen = 1
-events["window.fullscreen"][1](first)
-settle()
-assert(has_tag(second, "omarchy-maximized"), "minimizing one window forgot the other maximize tag")
-assert(has_tag(first, "omarchy-maximized"), "a window minimized while maximized would come back at its own size")
-'; then
-  fail "a window that lost its maximize to another one takes it back when brought forward"
-fi
-pass "a window that lost its maximize to another one takes it back when brought forward"
+local function fills(target)
+  return target.fullscreen == 0 and has_tag(target, "omarchy-maximized")
+    and target.at.x == 0 and target.at.y == 30 and target.size.x == 2560 and target.size.y == 1410
+end
 
-# Alt+Tab over a fullscreen game fills the work area without evicting it.
+local first = window("0x1", 1, { floating = true, at = { x = 100, y = 150 }, size = { x = 800, y = 600 } })
+local second = window("0x2", 1, { floating = true, at = { x = 200, y = 250 }, size = { x = 900, y = 700 } })
+saw_focus(first, 16)
+o.window_maximize("0x1", "toggle")
+saw_focus(second, 16)
+o.window_maximize("0x2", "toggle")
+assert(fills(first), "maximizing a second window gave the first its own size back")
+assert(fills(second) and stacked(second) > stacked(first), "the window maximized last is not the one in front")
+
+-- A rule or an app can still hand a window Hyprland'"'"'s own maximize.
+local third = window("0x3", 1, { floating = true, fullscreen = 1, at = { x = 300, y = 350 }, size = { x = 700, y = 500 } })
+events["window.fullscreen"][1](third)
+assert(fills(third) and fills(first) and fills(second), "a window Hyprland maximized took the maximize of the others")
+local opening = window("0x4", 1, { floating = true, tags = { "omarchy-mode-opened*" }, at = { x = 400, y = 450 }, size = { x = 600, y = 400 } })
+events["window.open"][1](opening)
+assert(opening.fullscreen == 0 and opening.floating, "the new window did not open floating at its own size")
+assert(fills(first) and fills(second) and fills(third), "a maximized window lost its maximize when another opened on its floating workspace")
+
+-- An app asking out of maximize as it loses the focus is not obeyed, and one
+-- asking in is.
+o.window_maximize("0x1", "unset", true)
+assert(fills(first), "an app took its window out of maximize on its own")
+hl.dispatch(hl.dsp.window.alter_zorder({ mode = "bottom", window = opening }))
+o.window_maximize("0x4", "set", true)
+assert(fills(opening) and stacked(opening) == 1, "an app maximizing its own window brought it to the front")
+o.window_maximize("0x4", "toggle")
+assert(not has_tag(opening, "omarchy-maximized") and opening.at.x == 400 and opening.size.x == 600,
+  "a window brought back from maximized did not get its own size back")
+
+-- The pointer passing over a window focuses it and raises nothing. A window
+-- reached any other way comes to the front when a maximized one hid it.
+table.remove(all_windows(), stacked(opening))
+saw_focus(first, 1)
+assert(stacked(first) < stacked(third), "focus following the pointer raised a maximized window")
+saw_focus(first, 4)
+assert(stacked(first) > stacked(third) and stacked(first) > stacked(second), "a maximized window switched to stayed hidden")
+
+-- Focus left with a hidden window when another closes goes to the one in front.
+saw_focus(second, 16384)
+assert(hl.get_active_window() == first and stacked(first) > stacked(second),
+  "focus stayed with a window hidden behind a maximized one after another closed")
+
+-- An app taking back the focus it just lost is raised by Hyprland, and the
+-- windows that were over it go back over it.
+queued = {}
+saw_focus(second, 16)
+hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = second }))
+saw_focus(first, 16)
+hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = first }))
+while #queued > 0 do table.remove(queued, 1)() end
+events["window.urgent"][1](second)
+hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = second }))
+saw_focus(second, 0)
+while #queued > 0 do table.remove(queued, 1)() end
+queued = nil
+assert(stacked(first) > stacked(second), "an app taking the focus back hid the window the user went to")
+assert(hl.get_active_window() == first, "an app taking the focus back kept it from behind the window in front")
+
+-- Dragged or resized by hand, a window is no longer maximized.
+first.at = { x = 300, y = 300 }
+saw_focus(first, 16)
+assert(not has_tag(first, "omarchy-maximized"), "a window moved by hand still counted as maximized")
+assert(fills(second) and fills(third), "moving one window by hand took the maximize of the others")
+'; then
+  fail "any number of windows stay maximized on a floating workspace"
+fi
+pass "any number of windows stay maximized on a floating workspace"
+
+# Alt+Tab to a maximized window over a fullscreen game leaves the game in
+# fullscreen and the window maximized. One an older Omarchy left waiting to be
+# maximized again is tagged with nothing else, and is maximized when it is seen.
 if ! run_lua '
 require("default.hypr.workspace-layouts")
+require("default.hypr.window-snap")
 local app = window("0xa", 1, { floating = true, tags = { "omarchy-maximized" },
   at = { x = 100, y = 150 }, size = { x = 800, y = 600 } })
-app.monitor.x, app.monitor.y = 0, 0
 local game = window("0xb", 1, { floating = true, fullscreen = 2 })
-local active = app
-hl.get_active_window = function() return active end
-hl.get_window = function() return app end
-local dispatch = hl.dispatch
-hl.dispatch = function(action)
-  if action.window == "address:0xa" then action.window = app end
-  if action.kind == "place" or action.kind == "fullscreen" then dispatch(action) end
+local function maximized()
+  return app.fullscreen == 0 and has_tag(app, "omarchy-maximized") and app.size.x == 2560 and app.size.y == 1410 and app.at.y == 30
 end
-hl.dsp.focus = function(spec) return spec end
-hl.dsp.window.alter_zorder = function(spec) return spec end
+focus_window(app)
 local switcher = require("default.hypr.window-switcher")
 switcher.activate(app.address)()
-assert(game.fullscreen == 2 and app.fullscreen == 0, "Alt+Tab evicted the fullscreen game")
-assert(app.size.x == 2560 and app.size.y == 1410 and app.at.y == 30, "Alt+Tab left the app at its smaller size")
-active = game
-for _, handler in ipairs(state().subscriptions["window.active"]) do handler(game) end
-assert(app.size.x == 800 and app.size.y == 600 and app.at.x == 100, "the temporary fill lost the normal window size")
-active = app
-switcher.activate(app.address)()
+assert(game.fullscreen == 2, "Alt+Tab evicted the fullscreen game")
+assert(maximized(), "Alt+Tab left the app at its smaller size")
+focus_window(game)
+for _, handler in ipairs(state().subscriptions["window.active"]) do handler(game, 4) end
+assert(maximized(), "going back to the game took the maximize of the window behind it")
 game.fullscreen = 0
 state().subscriptions["window.fullscreen"][1](game)
-assert(app.fullscreen == 1, "exiting the game left a temporary fill behind")
+assert(maximized(), "the game leaving fullscreen took the maximize of the window behind it")
+o.window_maximize("0xa", "toggle")
+assert(app.size.x == 800 and app.size.y == 600 and app.at.x == 100, "the window lost the size it had before it was maximized")
 '; then
-  fail "switching over a fullscreen game keeps both sizes"
+  fail "switching over a fullscreen game keeps a maximized window maximized"
 fi
-pass "switching over a fullscreen game keeps both sizes"
+pass "switching over a fullscreen game keeps a maximized window maximized"
 
 # Apps with float rules of their own keep them on a floating workspace: the
 # open rule passes them over, so they open at their own size and the mode never
@@ -949,15 +955,18 @@ local returning = window("0x1", -98, { floating = true, tags = { "omarchy-minimi
 local fullscreen = window("0x2", -98, { floating = true, tags = { "omarchy-minimized-fullscreen" } })
 require("default.hypr.workspace-layouts")
 local moved = state().subscriptions["window.move_to_workspace"][1]
-assert(returning.fullscreen == 0, "a window was maximized while it was still minimized")
+assert(returning.fullscreen == 0 and not has_tag(returning, "omarchy-maximized"), "a window was maximized while it was still minimized")
 
+returning.workspace = { id = 1 }
 moved(returning, { id = 1 })
-assert(returning.fullscreen == 1, "a window minimized while maximized came back at its own size")
+assert(returning.fullscreen == 0 and has_tag(returning, "omarchy-maximized") and returning.size.x == 2560,
+  "a window minimized while maximized came back at its own size")
 
-returning.fullscreen = 0
+require("default.hypr.window-snap").unmaximize(returning)
 moved(returning, { id = 1 })
-assert(returning.fullscreen == 0, "a window brought back to size was maximized again by a later move")
+assert(not has_tag(returning, "omarchy-maximized"), "a window brought back to size was maximized again by a later move")
 
+fullscreen.workspace = { id = 1 }
 moved(fullscreen, { id = 1 })
 assert(fullscreen.fullscreen == 2, "a window minimized in fullscreen came back out of it")
 '; then

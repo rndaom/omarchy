@@ -54,6 +54,11 @@ local function keep_on_screen(window, moved_monitor, fill)
     return
   end
 
+  -- A maximized window is fitted to its screen by window-snap.lua.
+  if tagged(window, "omarchy-maximized") then
+    return
+  end
+
   -- A large window can straddle screens. Its workspace owns the destination.
   local area = usable_area(window.workspace and window.workspace.monitor or window.monitor)
   local border = hl.get_config("general.border_size") or 0

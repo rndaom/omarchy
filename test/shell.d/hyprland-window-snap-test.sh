@@ -23,7 +23,42 @@ floating_ids = { [1] = true }
 
 package.loaded["default.hypr.workspace-modes"] = {
   floating = function(id) return floating_ids[tonumber(id)] == true end,
+  usable_area = function(monitor)
+    return { x = monitor.x, y = monitor.y + monitor.reserved.top, width = monitor.width, height = monitor.height - monitor.reserved.top }
+  end,
 }
+
+-- Hyprland moves, resizes and tags the window at once. Only what a test looks
+-- for is kept: not the tags, nor the push against the screen's edges that
+-- measures a window's frame.
+local function apply(dispatcher)
+  local spec = dispatcher.resize or dispatcher.move or dispatcher.tag
+  local window = spec and spec.window
+  if type(window) ~= "table" then
+    return true
+  end
+
+  if dispatcher.tag then
+    local name = spec.tag:sub(2)
+    for index = #window.tags, 1, -1 do
+      if window.tags[index] == name then table.remove(window.tags, index) end
+    end
+    if spec.tag:sub(1, 1) == "+" then table.insert(window.tags, name) end
+    return false
+  elseif dispatcher.resize then
+    window.size = { x = spec.x, y = spec.y }
+  elseif spec.direction == "up" then
+    window.at = { x = window.at.x, y = window.monitor.y + window.monitor.reserved.top + 2 }
+    return false
+  elseif spec.direction == "left" then
+    window.at = { x = window.monitor.x + 2, y = window.at.y }
+    return false
+  elseif spec.x then
+    window.at = { x = spec.x, y = spec.y }
+  end
+
+  return true
+end
 
 o = { bind_expressions = {} }
 
@@ -31,14 +66,21 @@ hl = {
   plugin = {},
   dsp = {
     focus = function(spec) return { focus = spec.direction or spec.window } end,
+    event = function() return {} end,
     window = {
+      tag = function(spec) return { tag = spec } end,
       alter_zorder = function(spec) return { zorder = spec.mode } end,
       resize = function(spec) return { resize = spec } end,
       move = function(spec) return { move = spec } end,
       fullscreen = function(spec) return { fullscreen = spec.action } end,
     },
   },
-  dispatch = function(dispatcher) dispatched[#dispatched + 1] = dispatcher end,
+  dispatch = function(dispatcher)
+    if next(dispatcher) and apply(dispatcher) then dispatched[#dispatched + 1] = dispatcher end
+  end,
+  on = function() end,
+  config = function() end,
+  get_windows = function() return {} end,
   exec_cmd = function(command) dispatched[#dispatched + 1] = { exec = command } end,
   timer = function(fn) timers[#timers + 1] = fn end,
   get_active_window = function() return active end,
@@ -135,13 +177,7 @@ check(dispatched[1].resize.x == top.w and dispatched[1].resize.y == top.h, "the 
 dispatched = {}
 hl.get_window = function() return window end
 for _, fn in ipairs(timers) do fn() end
-check(dispatched[#dispatched - 1].zorder == "top" and dispatched[#dispatched].focus == "address:0xabc", "the dropped window comes to the front with the focus")
-window.fullscreen = 1
-brought = nil
-o.bring_forward = function(address) brought = address end
-dispatched = {}
-timers[1]()
-check(brought == "0xabc" and dispatched[1].focus == "address:0xabc", "a window dropped to maximize comes in front of the windows floating over it")
+check(dispatched[#dispatched - 1].focus == "address:0xabc" and dispatched[#dispatched].zorder == "top", "the dropped window comes to the front with the focus")
 ' || fail "a window dropped on an edge fills the place the plugin names"
 pass "a window dropped on an edge fills the place the plugin names"
 
@@ -158,3 +194,41 @@ local left = snap.zone({ x = 10, y = 34, w = 1900, h = 1036 }, -1, 0, { x = 10, 
 check(dispatched[3].move.x == left.x and dispatched[3].move.y == left.y, "the window fills the left half of the monitor under the pointer")
 ' || fail "a window dropped at the edge between two monitors snaps on the one under the pointer"
 pass "a window dropped at the edge between two monitors snaps on the one under the pointer"
+
+# Maximized, a window on a floating workspace is a floating window filling its
+# screen, not the one window Hyprland lets a workspace maximize.
+run_lua '
+local monitor = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0, reserved = { top = 24 } }
+local window = { address = "0xabc", floating = true, fullscreen = 0, workspace = { id = 1 }, monitor = monitor, tags = {}, at = { x = 400, y = 300 }, size = { x = 900, y = 600 } }
+hl.get_window = function() return window end
+local function maximized()
+  for _, tag in ipairs(window.tags) do
+    if tag == "omarchy-maximized" then return true end
+  end
+  return false
+end
+o.window_maximize("0xabc", "unset", true)
+check(#dispatched == 0, "an app asking out of maximize is left unanswered")
+o.window_maximize("0xabc", "toggle")
+check(maximized() and window.fullscreen == 0, "a maximized window does not take the maximize of its workspace")
+check(window.at.x == 2 and window.at.y == 26 and window.size.x == 1916 and window.size.y == 1052, "a maximized window fills its screen up to its border")
+o.window_maximize("0xabc", "unset", true)
+check(maximized(), "an app cannot take its window out of maximize")
+window.at = { x = 600, y = 500 }
+check(not snap.maximized(window) and not maximized(), "a maximized window moved by hand floats again")
+window.at = { x = 400, y = 300 }
+window.size = { x = 900, y = 600 }
+snap.snap_to("0xabc", "left")
+local left = { x = window.at.x, w = window.size.x }
+o.window_maximize("0xabc", "toggle")
+check(maximized() and window.size.x == 1916, "a window in a half is maximized from it")
+o.window_maximize("0xabc", "toggle")
+check(not maximized() and window.at.x == left.x and window.size.x == left.w, "a window maximized from a half goes back to it")
+snap.snap("r")()
+check(window.size.x == 900 and window.size.y == 600, "a window brought back from a half gets its own size back")
+window.floating = false
+dispatched = {}
+o.window_maximize("0xabc", "toggle")
+check(#dispatched == 1 and dispatched[1].fullscreen == "toggle", "a tiled window takes the maximize of Hyprland")
+' || fail "a maximized window on a floating workspace is a floating window filling its screen"
+pass "a maximized window on a floating workspace is a floating window filling its screen"

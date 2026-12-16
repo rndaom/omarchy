@@ -506,19 +506,22 @@ if ! HOME="$home_dir" XDG_STATE_HOME="$home_dir/.local/state" OMARCHY_PATH="$ROO
 fi
 pass "a saved floating mode floats the workspace without inventing a layout"
 
-# A window drawn over a maximized one has to take the clicks on it. Hyprland
-# draws the maximized window under every floating window it lets over it, but
-# hands a click to the highest in the stacking order, so the two must agree.
+# A maximized window on a floating workspace is a floating window filling its
+# screen, so the order windows are drawn in is the order clicks follow. Which
+# windows come over a maximized one and which wait behind it is decided as focus
+# moves, and a fullscreen game still has Hyprland's own rules to be put right.
 stacking_script="$tmpdir/maximized-stacking.lua"
 
 cat >"$stacking_script" <<'LUA'
 local handlers, binds, timers = {}, {}, {}
 local stack = {}
-local active
+local active, game
+local monitor = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0, reserved = { top = 24 } }
 
 local function window(address, options)
   local created = {
     address = address,
+    mapped = true,
     floating = true,
     pinned = false,
     fullscreen = options and options.fullscreen or 0,
@@ -526,7 +529,10 @@ local function window(address, options)
     tags = options and options.tags or {},
     class = options and options.class,
     pid = options and options.pid,
-    workspace = { id = 3 },
+    workspace = { id = 3, monitor = monitor },
+    monitor = monitor,
+    at = { x = 100, y = 100 },
+    size = { x = 800, y = 600 },
   }
   table.insert(stack, created)
   return created
@@ -540,7 +546,11 @@ local function index_of(target)
   end
 end
 
--- Hyprland's own restacking: raising lets a window over a maximized one,
+local function in_front(window, other)
+  return index_of(window) > index_of(other)
+end
+
+-- Hyprland's own restacking: raising lets a window over a fullscreen one,
 -- lowering hides it behind.
 local function move(target, top)
   table.remove(stack, index_of(target))
@@ -553,6 +563,22 @@ local function by_address(address)
     if "address:" .. candidate.address == address then
       return candidate
     end
+  end
+end
+
+local function emit(event, target, reason)
+  for _, callback in ipairs(handlers[event] or {}) do
+    callback(target, reason)
+  end
+end
+
+local function act(kind)
+  return function(spec)
+    local action = { kind = kind }
+    for key, value in pairs(type(spec) == "table" and spec or {}) do
+      action[key] = value
+    end
+    return action
   end
 end
 
@@ -585,15 +611,41 @@ hl = {
   get_window = function(selector) return by_address(selector) end,
   get_active_window = function() return active end,
   dispatch = function(action)
-    if action.zorder then
-      move(by_address(action.window), action.zorder == "top")
+    local target = type(action.window) == "string" and by_address(action.window) or action.window
+    if action.kind == "zorder" then
+      move(target, action.mode == "top")
+    elseif action.kind == "tag" then
+      local name = action.tag:sub(2)
+      for index = #target.tags, 1, -1 do
+        if target.tags[index] == name then
+          table.remove(target.tags, index)
+        end
+      end
+      if action.tag:sub(1, 1) == "+" then
+        table.insert(target.tags, name)
+      end
+    elseif action.kind == "resize" then
+      target.size = { x = action.x, y = action.y }
+    elseif action.kind == "move" and action.x then
+      target.at = { x = action.x, y = action.y }
+    elseif action.kind == "fullscreen" then
+      target.fullscreen = action.action == "unset" and 0 or (action.mode == "maximized" and 1 or 2)
+    elseif action.kind == "focus" and target and active ~= target then
+      -- 4 is Hyprland's reason for a window focused by dispatch.
+      active = target
+      emit("window.active", target, 4)
     end
   end,
   dsp = {
+    focus = act("focus"),
+    event = act("event"),
     window = {
-      float = function(spec) return spec end,
-      tag = function(spec) return spec end,
-      alter_zorder = function(spec) return { zorder = spec.mode, window = spec.window } end,
+      float = act("float"),
+      tag = act("tag"),
+      resize = act("resize"),
+      move = act("move"),
+      fullscreen = act("fullscreen"),
+      alter_zorder = act("zorder"),
     },
   },
   on = function(event, callback)
@@ -611,32 +663,26 @@ hl = {
   plugin = { load = function() end },
 }
 
-local function emit(event, target, reason)
-  for _, callback in ipairs(handlers[event] or {}) do
-    callback(target, reason)
-  end
-end
-
 local function settle()
   while #timers > 0 do
     table.remove(timers, 1)()
   end
 end
 
-local maximized, browser
-
--- What a click on a spot both windows cover reaches: the highest of the windows
--- let over the maximized one, the maximized one counting as one of them.
+-- What a click on a spot every window covers reaches: the one in front. A
+-- fullscreen game is drawn under the windows let over it, whatever their order,
+-- and still takes the click when it is the highest of them.
 local function window_under_click()
   for index = #stack, 1, -1 do
     local candidate = stack[index]
-    if candidate == maximized or candidate.allowed_over_fullscreen then
+    if not game or candidate == game or candidate.allowed_over_fullscreen then
       return candidate
     end
   end
 end
 
 -- A click: binds first, then Hyprland focuses and raises the window it picked.
+-- 16 is its reason for a click.
 local function click(target)
   if binds["mouse:272"] then
     binds["mouse:272"].callback()
@@ -644,7 +690,7 @@ local function click(target)
   local picked = target or window_under_click()
   if active ~= picked then
     active = picked
-    emit("window.active", picked)
+    emit("window.active", picked, 16)
   end
   move(picked, true)
   settle()
@@ -677,6 +723,7 @@ local function open(address, options)
   return created
 end
 
+-- 16384 is Hyprland's reason for focus left behind by a floating window gone.
 local function close(target)
   emit("window.close", target)
   table.remove(stack, index_of(target))
@@ -687,9 +734,9 @@ local function close(target)
   end
 end
 
--- The maximized window has the focus when the mode starts watching, as it does
--- after a reload.
-maximized = window("0xA", { fullscreen = 1 })
+-- The window Hyprland had maximized has the focus when the mode starts
+-- watching, as it does after a reload, and is maximized as floating windows are.
+local maximized = window("0xA", { fullscreen = 1 })
 active = maximized
 
 dofile(os.getenv("OMARCHY_PATH") .. "/default/hypr/bootstrap.lua")
@@ -700,121 +747,93 @@ settle()
 
 local bind = binds["mouse:272"]
 assert(not bind or bind.options.non_consuming, "watching clicks kept them from the window under the pointer")
+assert(maximized.fullscreen == 0 and maximized.size.x == 1920 and maximized.size.y == 1056 and maximized.at.y == 24,
+  "a window Hyprland had maximized does not fill its screen as a floating window")
 
 -- A link opened from it sends for the browser, and the app taking the focus
 -- right back leaves the browser in front, though no focus change was seen
 -- before that one.
-browser = window("0xB", { tags = { "omarchy-mode-floated" } })
+local browser = window("0xB", { tags = { "omarchy-mode-floated" } })
 asks_for_focus(browser)
 asks_for_focus(maximized)
-assert(browser.allowed_over_fullscreen, "an app focused since before a reload hid the browser it opened by taking the focus back")
-
--- The browser brought up over the maximized window takes a click on itself.
+assert(in_front(browser, maximized), "an app focused since before a reload hid the browser it opened by taking the focus back")
 assert(click() == browser, "a click on the window over the maximized one missed it")
 
--- A click beside it on the maximized window brings that one to the front, so
--- the browser is no longer drawn over a window that would take its clicks.
+-- A click beside it on the maximized window brings that one to the front.
 click(maximized)
-assert(not browser.allowed_over_fullscreen, "the browser stayed drawn over the maximized window that was clicked")
-assert(click() == maximized, "a click on the maximized window in front went elsewhere")
+assert(click() == maximized, "the browser came back over the maximized window that was clicked")
 
 -- The browser brought back from the dock, then its maximized neighbour asking for
 -- focus back, as an app does right after opening a link there: the browser stays
 -- in front, and takes a click on itself, its titlebar buttons included.
 asks_for_focus(browser)
 asks_for_focus(maximized)
-assert(browser.allowed_over_fullscreen, "an app asking for focus hid the browser over it")
 assert(click() == browser, "a click on the browser went to the maximized window that asked for focus")
-
--- With the maximized window focused and the browser over it, a click on the
--- maximized window still brings it forward, though its focus does not change.
-asks_for_focus(maximized)
-click(maximized)
-assert(not browser.allowed_over_fullscreen, "a click on the focused maximized window left the browser over it")
 
 -- Focus passing through the maximized window on its way to the browser, as it
 -- does when the browser comes back from the dock, leaves the browser in front.
+click(maximized)
 asks_for_focus(browser)
 active = maximized
 emit("window.active", maximized)
 active = browser
 emit("window.active", browser)
 settle()
-assert(browser.allowed_over_fullscreen, "focus passing through the maximized window hid the browser")
+assert(in_front(browser, maximized), "focus passing through the maximized window hid the browser")
 
--- However the maximized window got above the browser still drawn over it, a
--- click on the browser reaches it.
-move(browser, true)
-active = maximized
-move(maximized, true)
-browser.allowed_over_fullscreen = true
-assert(click() == browser, "a click on a window drawn over the maximized one went through it")
-
--- With two windows drawn over it, one under it in click order and one above,
--- both go back above it in their own order, so where they overlap a click
--- still reaches the one drawn on top.
-local editor = window("0xD", { tags = { "omarchy-mode-floated" } })
-move(browser, true)
-move(maximized, true)
-move(editor, true)
-browser.allowed_over_fullscreen = true
-active = maximized
-binds["mouse:272"].callback()
-assert(index_of(maximized) < index_of(browser) and index_of(browser) < index_of(editor),
-  "putting the windows drawn over the maximized one back above it reordered them")
-table.remove(stack, index_of(editor))
-
--- A window maximized before its workspace turned floating is still tiled, and
--- a click on the browser drawn over it reaches the browser all the same.
-maximized.floating = false
-move(browser, true)
-move(maximized, true)
-browser.allowed_over_fullscreen = true
-active = maximized
-assert(click() == browser, "a click on a window drawn over a tiled maximized one went through it")
-maximized.floating = true
-
--- A fullscreen game switched back to covers the browser switched to from it,
--- which would otherwise stay drawn over the game and pass its clicks through.
--- The game's own dialog stays over it, and the game asking for focus back,
--- as a game does after the user leaves it, hides nothing.
-maximized.fullscreen = 2
-maximized.pid = 7
-local game_dialog = window("0xD")
-game_dialog.pid = 7
+-- A fullscreen game switched to covers every other app's window, which
+-- Hyprland would otherwise leave drawn over the game, passing its clicks
+-- through. The game's own dialog stays over it, and the game asking for focus
+-- back, as a game does after the user leaves it, hides nothing.
+game = window("0x20", { fullscreen = 2, pid = 7 })
+local game_dialog = window("0x21", { pid = 7 })
+click(game)
+assert(not browser.allowed_over_fullscreen and not maximized.allowed_over_fullscreen,
+  "a window stayed drawn over the fullscreen game switched to")
 asks_for_focus(browser)
-asks_for_focus(maximized)
+asks_for_focus(game)
 assert(browser.allowed_over_fullscreen, "a fullscreen game asking for focus hid the browser over it")
-assert(index_of(browser) > index_of(maximized), "a click on the browser went to the fullscreen game that asked for focus")
-click(maximized)
+assert(in_front(browser, game), "a click on the browser went to the fullscreen game that asked for focus")
+click(game)
 assert(not browser.allowed_over_fullscreen, "the browser stayed drawn over the fullscreen game switched back to")
 assert(game_dialog.allowed_over_fullscreen, "the game's own dialog was hidden behind it")
 assert(stack[#stack] == game_dialog, "the game's own dialog was not left on top")
-table.remove(stack, index_of(game_dialog))
-maximized.pid = nil
+
+-- With two windows drawn over the game, one under it in click order and one
+-- above, both go back above it in their own order, so where they overlap a
+-- click still reaches the one drawn on top.
+local editor = window("0x22", { tags = { "omarchy-mode-floated" } })
+move(browser, true)
+move(game, true)
+move(editor, true)
+active = game
+binds["mouse:272"].callback()
+settle()
+assert(index_of(game) < index_of(browser) and in_front(editor, browser),
+  "putting the windows drawn over the fullscreen game back above it reordered them")
+close(editor)
+close(game_dialog)
+close(game)
+game = nil
 
 -- The dock bringing forward the maximized window that has the focus already,
 -- which Hyprland reports nothing for, still brings it in front of the browser.
-maximized.fullscreen = 1
-asks_for_focus(browser)
-
 -- A dock request that arrives after the user has picked another window leaves
 -- that window in front.
+click(maximized)
+asks_for_focus(browser)
 o.bring_forward("0xA")
-assert(browser.allowed_over_fullscreen, "a late dock request hid the window the user picked after it")
+assert(in_front(browser, maximized), "a late dock request hid the window the user picked after it")
 
 asks_for_focus(maximized)
 o.bring_forward("0xA")
-assert(not browser.allowed_over_fullscreen, "the dock left the browser over the focused maximized window")
+assert(in_front(maximized, browser), "the dock left the browser over the focused maximized window")
 
 -- The portal's file picker the maximized window's app waits on belongs over
--- it: a click on the maximized window leaves it there, and a click on the
--- picker reaches it.
+-- it: a click on the maximized window leaves it there.
 local picker = open("0xC", { class = "xdg-desktop-portal-gtk", pid = 2 })
 click(maximized)
-assert(picker.allowed_over_fullscreen, "a click on the maximized window hid the file picker over it")
-assert(index_of(picker) > index_of(maximized), "the file picker drawn over the maximized window was left under it")
-assert(click() == picker, "a click on the file picker over the maximized window went through it")
+assert(click() == picker, "a click on the maximized window hid the file picker over it")
 close(picker)
 
 -- So does Omarchy's own file chooser, a process of its own, even when focus
@@ -824,9 +843,9 @@ active = maximized
 emit("window.active", maximized)
 o.bring_forward("0xA")
 settle()
-assert(chooser.allowed_over_fullscreen, "selecting the maximized window from the dock hid its own file chooser")
+assert(in_front(chooser, maximized), "selecting the maximized window from the dock hid its own file chooser")
 click(maximized)
-assert(chooser.allowed_over_fullscreen, "a click on the maximized window hid the file chooser over it")
+assert(in_front(chooser, maximized), "a click on the maximized window hid the file chooser over it")
 close(chooser)
 
 -- A chooser opened by another app over the maximized window does not belong to
@@ -838,8 +857,8 @@ active = maximized
 emit("window.active", maximized)
 o.bring_forward("0xA")
 settle()
-assert(not editor_chooser.allowed_over_fullscreen, "selecting the maximized window left another app's file chooser above it")
-assert(not over_editor.allowed_over_fullscreen, "selecting the maximized window left the other app above it")
+assert(in_front(maximized, editor_chooser), "selecting the maximized window left another app's file chooser above it")
+assert(in_front(maximized, over_editor), "selecting the maximized window left the other app above it")
 close(editor_chooser)
 
 -- Switching focus right before a chooser opens assigns it to the newly focused
@@ -848,7 +867,7 @@ click(maximized)
 click(over_editor)
 local editor_portal = open("0x14", { class = "xdg-desktop-portal-gtk", pid = 2 })
 click(maximized)
-assert(not editor_portal.allowed_over_fullscreen, "clicking the maximized window left another app's portal picker above it")
+assert(in_front(maximized, editor_portal), "clicking the maximized window left another app's portal picker above it")
 close(editor_portal)
 
 -- Even if the maximized window happens to share a PID with folio-chooser,
@@ -857,7 +876,7 @@ maximized.pid = 4
 click(over_editor)
 local shared_pid_chooser = open("0x15", { class = "folio-chooser", pid = 4 })
 click(maximized)
-assert(not shared_pid_chooser.allowed_over_fullscreen, "a maximized window kept another app's chooser because of a matching pid")
+assert(in_front(maximized, shared_pid_chooser), "a maximized window kept another app's chooser because of a matching pid")
 close(shared_pid_chooser)
 close(over_editor)
 maximized.pid = nil
@@ -869,7 +888,7 @@ emit("window.active", nil)
 settle()
 local unowned_chooser = open("0x11", { class = "folio-chooser", pid = 4 })
 click(maximized)
-assert(not unowned_chooser.allowed_over_fullscreen, "a chooser without an owner stayed above the maximized window")
+assert(in_front(maximized, unowned_chooser), "a chooser without an owner stayed above the maximized window")
 close(unowned_chooser)
 
 -- So does a dialog of its own process.
@@ -877,7 +896,7 @@ maximized.pid = 1
 local dialog = window("0xE", { pid = 1 })
 click(dialog)
 click(maximized)
-assert(dialog.allowed_over_fullscreen, "a click on the maximized window hid its own dialog")
+assert(in_front(dialog, maximized), "a click on the maximized window hid its own dialog")
 table.remove(stack, index_of(dialog))
 
 -- Another app floating by a rule of its own, as Steam does, is no dialog: it
@@ -885,24 +904,35 @@ table.remove(stack, index_of(dialog))
 local steam = window("0xF", { class = "steam", pid = 3 })
 click(steam)
 click(maximized)
-assert(not steam.allowed_over_fullscreen, "an app floating on its own account stayed over the maximized window")
+assert(in_front(maximized, steam), "an app floating on its own account stayed over the maximized window")
 
 -- Nor is another window of the maximized window's own process that the mode
 -- floated, such as a second browser window.
 local sibling = window("0x10", { pid = 1, tags = { "omarchy-mode-floated" } })
 click(sibling)
 click(maximized)
-assert(not sibling.allowed_over_fullscreen, "a second window of the same app stayed over the maximized window")
+assert(in_front(maximized, sibling), "a second window of the same app stayed over the maximized window")
 
 -- Focus left with the maximized window when another one closes is nobody
--- bringing it forward: what was over it stays there. 16384 is Hyprland's reason
--- for a floating window gone.
+-- bringing it forward: what was over it stays there.
 click(steam)
-table.insert(maximized.tags, "omarchy-maximized")
 active = maximized
 emit("window.active", maximized, 16384)
 settle()
-assert(steam.allowed_over_fullscreen, "focus falling to the maximized window as another closed hid the window over it")
+assert(in_front(steam, maximized), "focus falling to the maximized window as another closed hid the window over it")
+
+-- A second maximized window hides the first whole, so focus left with the
+-- first goes on to the one in front.
+click(sibling)
+o.window_maximize("0x10", "toggle")
+settle()
+active = maximized
+emit("window.active", maximized, 16384)
+settle()
+assert(active == sibling and in_front(sibling, maximized), "focus stayed with a window hidden whole behind a maximized one")
+assert(maximized.size.x == 1920 and maximized.fullscreen == 0, "maximizing a second window took the maximize of the first")
+o.window_maximize("0x10", "toggle")
+assert(sibling.size.x == 800 and maximized.size.x == 1920, "a window brought back from maximized did not get its own size back")
 
 -- A maximized window another app sends for, as the browser is when a link is
 -- opened from a chat, long after it last had the focus, comes forward as the
@@ -911,14 +941,14 @@ click(steam)
 local now = os.time()
 os.time = function() return now + 60 end
 asks_for_focus(maximized)
-assert(not steam.allowed_over_fullscreen, "a maximized window another app sent for stayed behind the window over it")
+assert(in_front(maximized, steam), "a maximized window another app sent for stayed behind the window over it")
 LUA
 
 if ! HOME="$home_dir" XDG_STATE_HOME="$home_dir/.local/state" OMARCHY_PATH="$ROOT" \
   lua "$stacking_script"; then
-  fail "a window drawn over a maximized one takes the clicks on it"
+  fail "windows keep their order around a maximized one"
 fi
-pass "a window drawn over a maximized one takes the clicks on it"
+pass "windows keep their order around a maximized one"
 
 # A layout change replaces the last layout notification rather than stacking
 # another under it.
