@@ -799,4 +799,50 @@ assert(!lockedNav.keyRows[1].some(stop => stop.kind === 'providerRemove'), 'prov
 const sectionRemoveBlock = source.match(/id: sectionRemove[\s\S]*?\n        \}/)[0]
 assert(sectionRemoveBlock.includes('hasCursor: root.hasKey("providerRemove", section.providerIndex)'), 'sectionRemove draws the keyboard cursor ring')
 assert(sectionRemoveBlock.includes('root.hoverAt("providerRemove", section.providerIndex)'), 'sectionRemove syncs hover with the keyboard cursor')
+
+// LodgerModels helper formatting, vendor mapping, panel lines, actions, and launch.
+const lodgerSource = fs.readFileSync(root + '/shell/plugins/agents/LodgerModels.qml', 'utf8')
+const lfn = name => lodgerSource.match(new RegExp('function ' + name + '\\([^]*?\\n  \\}'))[0]
+const lodgerHelpers = new Function(lfn('formatName') + '\n' + lfn('vendorFor') + '\nreturn { formatName, vendorFor }')()
+assertEqual(lodgerHelpers.formatName('inkling-2-mini'), 'Inkling 2 Mini', 'formatName formats inkling-2-mini')
+assertEqual(lodgerHelpers.formatName('qwen4-35b-a3b'), 'Qwen4 35B-A3B', 'formatName joins MoE parameter suffix')
+assertEqual(lodgerHelpers.formatName('gemma-4-26b-a4b'), 'Gemma 4 26B-A4B', 'formatName formats gemma-4-26b-a4b')
+assertEqual(lodgerHelpers.vendorFor('qwen4-35b-a3b'), 'qwen', 'vendorFor maps qwen models')
+assertEqual(lodgerHelpers.vendorFor('inkling-2-mini'), 'thinkingmachines', 'vendorFor maps inkling models')
+assertEqual(lodgerHelpers.vendorFor('gemma-4-26b-a4b'), 'local', 'vendorFor falls back to local')
+
+const buildWithLodger = new Function(fn('buildLocalModelLines') + '\nreturn buildLocalModelLines')()
+const builtLodger = buildWithLodger({}, [], {}, [], [
+  { id: 'inkling-2-mini', name: 'Inkling 2 Mini', vendor: 'thinkingmachines', context: 98304, isDefault: true },
+  { id: 'qwen4-35b-a3b', name: 'Qwen4 35B-A3B', vendor: 'qwen', context: 65536, isDefault: false }
+])
+assertDeepEqual(
+  builtLodger.map(l => [l.lineId, l.localModel.lodger, l.localModel.lodgerId, l.localModel.best]),
+  [['local/lodger:inkling-2-mini', true, 'inkling-2-mini', true], ['local/lodger:qwen4-35b-a3b', true, 'qwen4-35b-a3b', false]],
+  'buildLocalModelLines appends lodger entries with lodger metadata'
+)
+
+const lodgerActions = new Function(fn('localActions') + '\nreturn localActions')()
+assertDeepEqual(lodgerActions({ lodger: true, unit: 'active' }, true), ['toggle'], 'active lodger model offers unload toggle')
+assertDeepEqual(lodgerActions({ lodger: true, unit: 'inactive' }, true), [], 'asleep lodger model offers no unload toggle')
+
+const lodgerExecs = []
+let lodgerClosed = false
+const chooseLodger = new Function(
+  'ownModelOffers', 'offerMeter', 'localModelState', 'localRunning', 'usage', 'selectLocalDefault',
+  'settingUpLocal', 'pairingLocal', 'addStage', 'cancelAdd', 'root', 'Util',
+  fn('chooseOwnModel') + '\nreturn chooseOwnModel'
+)(
+  [{ target: 'lodger:qwen4-35b-a3b', lodgerId: 'qwen4-35b-a3b', lodger: true, name: 'Qwen4 35B-A3B', shortfall: null }],
+  () => null, () => null, () => false, { addedLocalModels: [], defaultAgent: 'agy', addLocalModel() {} }, () => {},
+  '', '', 'pick', () => {}, { close: () => { lodgerClosed = true }, focusKeys() {} },
+  { execArgv: argv => lodgerExecs.push(argv) }
+)
+chooseLodger(0)
+assertEqual(lodgerClosed, true, 'choosing a lodger offer closes the panel')
+assertDeepEqual(
+  lodgerExecs,
+  [['omarchy-launch-tui', '--app-id=org.omarchy.pi', '--title=pi · Qwen4 35B-A3B', 'pi', '--provider', 'lodger', '--model', 'qwen4-35b-a3b']],
+  'choosing a lodger offer launches pi on the lodger model'
+)
 JS
