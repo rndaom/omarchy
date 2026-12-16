@@ -1,20 +1,32 @@
 #!/bin/bash
 
-# omarchy:summary=Rebuild the dev checkout from its upstream and your own branches
+# omarchy:summary=Bring the dev checkout up to date with upstream and your own branches
 # omarchy:group=dev
-# omarchy:args=[--resolve <remote/branch>]
-# omarchy:examples=omarchy dev rebuild | omarchy dev rebuild --resolve fork/my-fix
+# omarchy:args=[--fresh] [--resolve <remote/branch>]
+# omarchy:examples=omarchy dev rebuild | omarchy dev rebuild --resolve fork/my-fix | omarchy dev rebuild --fresh
 
 # A dev checkout that carries branches of your own on top of upstream can't
-# fast-forward, so it is built again instead: upstream first, then each branch
-# listed in ~/.config/omarchy/dev-patches merged on top, in order, one
-# remote/branch per line. The build happens in a separate worktree, so the
-# running tree only moves once the whole build is done.
+# fast-forward. It is brought up to date by merging into what it already is:
+# upstream first, then whatever is new on each branch listed in
+# ~/.config/omarchy/dev-patches, in order, one remote/branch per line. The
+# build happens in a separate worktree, so the running tree only moves once the
+# whole build is done.
 #
-# A branch whose merge conflicts is left out rather than stopping the update.
-# git rerere replays a conflict once it has been resolved, so each one only
-# needs resolving once: --resolve stops at that branch's merge, in the same
-# order a rebuild merges in, for you to resolve there.
+# Merging into the last build is what keeps it whole. Two branches that change
+# the same lines are combined once and stay combined, and a merge that conflicts
+# costs only what is new: when it is upstream's, the checkout stays as it was,
+# and when it is a branch's, the version of it already built in stays. Nothing
+# that was in the build drops out of it.
+#
+# A conflict needs resolving once. ~/.config/omarchy/dev-patches-resolve, when
+# it is executable, is run in the build worktree at the conflicted merge, with
+# what is being merged as its argument, to resolve the files and stage them.
+# Otherwise --resolve stops at that merge for you to resolve there, and git
+# rerere replays it from then on.
+#
+# --fresh builds on upstream alone and merges every listed branch again, which
+# is how a branch taken off the list leaves the checkout. It installs nothing
+# unless every listed branch merges.
 #
 # omarchy update runs this before packages and migrations. Anything it can't do
 # leaves the checkout as it was and says why, without stopping the update.
@@ -22,19 +34,34 @@
 set -euo pipefail
 
 patches_file="$HOME/.config/omarchy/dev-patches"
+resolver="$HOME/.config/omarchy/dev-patches-resolve"
 checkout="$OMARCHY_PATH"
 rebuild_branch=patched
 last_build=refs/omarchy/last-build
 resolve_dir="$HOME/.cache/omarchy-dev-resolve"
 rerere=(-c rerere.enabled=true -c rerere.autoUpdate=true)
 
-resolve=""
-if (( $# == 2 )) && [[ $1 == "--resolve" ]]; then
-  resolve="$2"
-elif (( $# != 0 )); then
-  echo "Usage: omarchy-dev-rebuild [--resolve <remote/branch>]" >&2
+usage() {
+  echo "Usage: omarchy-dev-rebuild [--fresh] [--resolve <remote/branch>]" >&2
   exit 1
-fi
+}
+
+fresh=0
+resolve=""
+while (( $# > 0 )); do
+  case $1 in
+    --fresh)
+      fresh=1
+      shift
+      ;;
+    --resolve)
+      (( $# >= 2 )) || usage
+      resolve="$2"
+      shift 2
+      ;;
+    *) usage ;;
+  esac
+done
 
 warn() {
   echo -e "\e[33m$1\e[0m"
@@ -70,24 +97,29 @@ fi
 
 mapfile -t patches < <(sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$patches_file")
 
-if [[ -n $resolve ]] && ! printf '%s\n' "${patches[@]}" | grep -qxF -- "$resolve"; then
+if [[ -n $resolve && $resolve != "$upstream" ]] && ! printf '%s\n' "${patches[@]}" | grep -qxF -- "$resolve"; then
   echo "Error: $resolve is not listed in $patches_file" >&2
   exit 1
 fi
 
-echo -e "\e[32m\nRebuild Omarchy dev checkout from $upstream and $patches_file\e[0m"
+if (( fresh )); then
+  echo -e "\e[32m\nRebuild Omarchy dev checkout from $upstream and $patches_file\e[0m"
+else
+  echo -e "\e[32m\nUpdate Omarchy dev checkout with $upstream and $patches_file\e[0m"
+fi
 
-# Not pruned: a branch deleted after its PR merged is still found, and is then
-# reported as already upstream rather than missing. A remote that can't be
-# reached keeps what was fetched from it last time.
+# Not pruned: a branch deleted after its PR merged is still found, and then has
+# nothing to add rather than being missing. A remote that can't be reached keeps
+# what was fetched from it last time.
 mapfile -t remotes < <(printf '%s\n' "${upstream%%/*}" "${patches[@]%%/*}" | sort -u)
 for remote in "${remotes[@]}"; do
   git -C "$checkout" fetch --quiet "$remote" ||
     warn "Could not fetch $remote; building on what was fetched before."
 done
 
-# The rebuild replaces the branch, so a commit made on it directly would be lost.
-# One a listed branch also has comes back with that branch's merge.
+# The checkout holds only merges, so that a fresh build can make it again: a
+# commit made on it directly would be lost then. One a listed branch also has
+# comes back with that branch's merge.
 if [[ -z $resolve ]] && git -C "$checkout" rev-parse -q --verify "$last_build" >/dev/null; then
   listed=()
   for patch in "${patches[@]}"; do
@@ -121,23 +153,43 @@ cleanup() {
 }
 trap cleanup EXIT
 
-git -C "$checkout" worktree add --quiet --detach "$build" "$upstream"
+if (( fresh )); then
+  git -C "$checkout" worktree add --quiet --detach "$build" "$upstream"
+else
+  git -C "$checkout" worktree add --quiet --detach "$build" HEAD
+fi
 
-# Merges one branch into the build: 0 merged, 1 left out, 2 stopped for --resolve.
-merge_patch() {
-  local patch="$1" tree
+# Commits the merge in progress once nothing in it is left to resolve.
+finish_merge() {
+  if ! git -C "$build" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    git -C "$build" merge-base --is-ancestor "$1" HEAD
+    return
+  fi
+
+  [[ -z $(git -C "$build" diff --name-only --diff-filter=U) ]] &&
+    [[ -z $(git -C "$build" diff --cached --name-only -G '^(<<<<<<<|>>>>>>>)( |$)' HEAD) ]] &&
+    git -C "$build" commit --quiet --no-edit >/dev/null 2>&1
+}
+
+# Merges upstream or one branch into the build: 0 merged, 1 not merged, 2 stopped for --resolve.
+merge_into_build() {
+  local patch="$1" before tree unresolved
 
   if ! git -C "$build" rev-parse --quiet --verify "$patch^{commit}" >/dev/null; then
-    warn "  $patch: not found, left out"
+    warn "  $patch: not found"
     return 1
   fi
 
+  # Recorded as merged all the same: a branch that landed upstream would
+  # otherwise be merged again, and conflict, once upstream changes its lines.
   if tree=$(git -C "$build" merge-tree --write-tree HEAD "$patch" 2>/dev/null) &&
     [[ $tree == "$(git -C "$build" rev-parse 'HEAD^{tree}')" ]]; then
-    echo "  $patch: adds nothing, it is already upstream or in an earlier branch"
+    git -C "$build" merge --quiet --no-edit -s ours "$patch" >/dev/null 2>&1 || true
+    echo "  $patch: nothing to add"
     return 0
   fi
 
+  before=$(git -C "$build" rev-parse HEAD)
   if git -C "$build" "${rerere[@]}" merge --quiet --no-edit "$patch" >/dev/null 2>&1; then
     echo "  $patch: merged"
     return 0
@@ -145,15 +197,11 @@ merge_patch() {
 
   # A merge that failed before it started, offline or otherwise, has nothing to finish.
   if ! git -C "$build" rev-parse -q --verify MERGE_HEAD >/dev/null; then
-    warn "  $patch: could not be merged, left out"
+    warn "  $patch: could not be merged"
     return 1
   fi
 
-  local unresolved
-  unresolved=$(git -C "$build" diff --name-only --diff-filter=U)
-  if [[ -z $unresolved ]] &&
-    [[ -z $(git -C "$build" diff --cached --name-only -G '^(<<<<<<<|>>>>>>>)( |$)' HEAD) ]] &&
-    git -C "$build" commit --quiet --no-edit >/dev/null 2>&1; then
+  if finish_merge "$patch"; then
     echo "  $patch: merged, with conflicts resolved as before"
     return 0
   fi
@@ -162,24 +210,36 @@ merge_patch() {
     return 2
   fi
 
-  warn "  $patch: conflicts in ${unresolved//$'\n'/ }, left out"
-  git -C "$build" merge --abort 2>/dev/null || git -C "$build" reset --quiet --hard HEAD
+  unresolved=$(git -C "$build" diff --name-only --diff-filter=U)
+  if [[ -x $resolver ]]; then
+    echo "  $patch: conflicts in ${unresolved//$'\n'/ }, handed to $resolver"
+    (cd "$build" && "$resolver" "$patch") || true
+    if finish_merge "$patch"; then
+      echo "  $patch: merged, with conflicts resolved by $resolver"
+      return 0
+    fi
+  fi
+
+  warn "  $patch: conflicts in ${unresolved//$'\n'/ }"
+  git -C "$build" merge --abort 2>/dev/null || true
+  git -C "$build" reset --quiet --hard "$before"
   return 1
 }
 
-left_out=()
-for patch in "${patches[@]}"; do
-  status=0
-  merge_patch "$patch" || status=$?
+stopped_for_resolve() {
+  local patch="$1" status="$2" again="omarchy-dev-rebuild"
 
-  if (( status == 1 )); then
-    left_out+=("$patch")
+  if (( status != 2 )); then
+    echo "$patch merges without anything to resolve."
+    return
   fi
 
-  if [[ -n $resolve && $patch == "$resolve" ]]; then
-    if (( status == 2 )); then
-      keep_build=1
-      cat <<MSG
+  if (( fresh )); then
+    again+=" --fresh"
+  fi
+
+  keep_build=1
+  cat <<MSG
 
 $patch conflicts in:
 $(git -C "$build" diff --name-only --diff-filter=U | sed 's/^/  /')
@@ -187,18 +247,76 @@ $(git -C "$build" diff --name-only --diff-filter=U | sed 's/^/  /')
 Resolve it in $build, then record it:
   git -C $build add -A && git -C $build commit --no-edit
   git -C $checkout worktree remove $build
-  omarchy-dev-rebuild
+  $again
 MSG
+}
+
+# Upstream goes in first. What can't take it stays whole on the build it has.
+if (( ! fresh )); then
+  status=0
+  merge_into_build "$upstream" || status=$?
+
+  if [[ $resolve == "$upstream" ]]; then
+    stopped_for_resolve "$upstream" "$status"
+    exit 0
+  fi
+
+  if (( status == 1 )); then
+    alert "Kept $checkout as it was: $upstream changed the same lines as your branches and does not merge. Run omarchy-dev-rebuild --resolve $upstream to resolve it."
+    exit 0
+  fi
+fi
+
+# Tells a branch the build has an earlier version of from one it has none of.
+built_before() {
+  local own missing
+
+  own=$(git -C "$build" rev-list --count --no-merges "$1" --not "$upstream" 2>/dev/null || echo 0)
+  missing=$(git -C "$build" rev-list --count --no-merges "$1" --not "$upstream" HEAD 2>/dev/null || echo 0)
+  (( ! fresh && missing < own ))
+}
+
+left_out=()
+held=()
+for patch in "${patches[@]}"; do
+  status=0
+  merge_into_build "$patch" || status=$?
+
+  if (( status == 1 )); then
+    if built_before "$patch"; then
+      held+=("$patch")
     else
-      echo "$patch merges without anything to resolve."
+      left_out+=("$patch")
     fi
+  fi
+
+  if [[ -n $resolve && $patch == "$resolve" ]]; then
+    stopped_for_resolve "$patch" "$status"
     exit 0
   fi
 done
 
+if (( fresh && ${#left_out[@]} > 0 )); then
+  alert "Kept $checkout as it was: a fresh build would leave out ${left_out[*]}. Resolve each with omarchy-dev-rebuild --fresh --resolve <branch>."
+  exit 0
+fi
+
 # Updates only keep rebuilding while the build still carries this tooling.
 if [[ ! -x $build/bin/omarchy-dev-rebuild ]] || ! grep -q omarchy-dev-rebuild "$build/bin/omarchy-update-dev"; then
   alert "Kept $checkout as it was: the new build lost omarchy-dev-rebuild, so later updates could not rebuild. Check the branch that carries it in $patches_file."
+  exit 0
+fi
+
+# A build Hyprland can't load its config from would take the desktop down with it.
+# Prints why, and succeeds, when a tree's config does not load.
+hyprland_config_error() {
+  local out
+
+  out=$(OMARCHY_PATH="$1" Hyprland --verify-config -c "$HOME/.config/hypr/hyprland.lua" 2>&1) && return 1
+  awk 'found && NF { print; exit } /Config parsing result:/ { found = 1 }' <<<"$out"
+}
+if ! hyprland_config_error "$checkout" >/dev/null && reason=$(hyprland_config_error "$build"); then
+  alert "Kept $checkout as it was: Hyprland's config does not load from the new build. $reason"
   exit 0
 fi
 
@@ -215,6 +333,9 @@ else
 fi
 git -C "$checkout" update-ref "$last_build" HEAD
 
+if (( ${#held[@]} > 0 )); then
+  alert "New changes on ${#held[@]} of your branches did not merge, so the versions already built in stay: ${held[*]}. Run omarchy-dev-rebuild --resolve <branch> to resolve one."
+fi
 if (( ${#left_out[@]} > 0 )); then
   alert "Left out ${#left_out[@]} of your branches: ${left_out[*]}. Run omarchy-dev-rebuild in a terminal to see why, or --resolve one."
 fi
