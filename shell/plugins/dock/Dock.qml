@@ -284,7 +284,13 @@ Item {
       scheduleNoAnimUnset(address)
     }
     Hyprland.dispatch("hl.dsp.focus({ " + target + " })")
-    Hyprland.dispatch("hl.dsp.window.alter_zorder({ mode = \"top\", " + target + " })")
+    // Raising a tiled window also changes the order cycle_next walks.
+    Hyprland.dispatch(`function()
+      local window = hl.get_window("address:${address}")
+      if window and window.floating then
+        hl.dispatch(hl.dsp.window.alter_zorder({ mode = "top", window = window }))
+      end
+    end`)
   }
 
   function quit(item) {
@@ -294,7 +300,12 @@ Item {
   }
 
   function openApps() {
+    if (root.shell) root.shell.hide("omarchy.menu")
     appGrid.open()
+  }
+
+  function closeApps() {
+    if (appGrid.opened) appGrid.close()
   }
 
   readonly property var pinnedKeys: root.pendingPins || DockModel.pinnedIds(root.dockConfig, root.defaultDockConfig)
@@ -434,7 +445,7 @@ Item {
 
     // The layout commands call this after changing a workspace's mode.
     function refresh(): void { root.refresh() }
-    function apps(): void { appGrid.toggle() }
+    function apps(): void { appGrid.opened ? appGrid.close() : root.openApps() }
   }
 
   // An app dragged out of the app grid: the grid holds the pointer and
