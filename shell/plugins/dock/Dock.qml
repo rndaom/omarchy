@@ -325,7 +325,8 @@ Item {
   // From a screen's dock, or from the focused screen when there is none.
   function toggleApps(window) {
     if (!root.launcher) {
-      appGrid.toggle()
+      if (appGrid.opened) appGrid.close()
+      else root.openApps()
       return
     }
     // Without a dock to hang from, the launcher still learns which screen to
@@ -365,6 +366,11 @@ Item {
   function dismissAll() {
     var windows = docks.instances
     for (var i = 0; i < windows.length; i++) windows[i].dismissSummoned()
+  }
+
+  function openApps() {
+    if (root.shell) root.shell.hide("omarchy.menu")
+    appGrid.open()
   }
 
   readonly property var pinnedKeys: root.pendingPins || DockModel.pinnedIds(root.dockConfig, root.defaultDockConfig)
