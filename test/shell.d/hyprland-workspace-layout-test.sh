@@ -77,9 +77,9 @@ applied() {
 : >"$notification_log"
 toggle
 [[ -f $layout_file ]] || fail "workspace layout toggle saves the selected mode"
-[[ $(saved_mode) == "scrolling" ]] || fail "dwindle cycles to scrolling" "saved: $(cat "$layout_file")"
-applied scrolling || fail "scrolling is applied immediately" "$(cat "$log_file")"
-grep -q "set to scrolling" "$notification_log" ||
+[[ $(saved_mode) == "floating" ]] || fail "dwindle cycles to floating" "saved: $(cat "$layout_file")"
+applied floating || fail "floating is applied immediately" "$(cat "$log_file")"
+grep -q "set to floating" "$notification_log" ||
   fail "the new mode is announced" "$(cat "$notification_log")"
 grep -qx -- "-q omarchy.workspaces refresh" "$notification_log" ||
   fail "the bar is asked to show the new layout" "$(cat "$notification_log")"
@@ -88,47 +88,60 @@ grep -qx -- "-q omarchy.dock refresh" "$notification_log" ||
 if grep -q "could not be saved" "$notification_log"; then
   fail "a saved mode is announced as saved" "$(cat "$notification_log")"
 fi
-pass "dwindle cycles to scrolling"
+pass "dwindle cycles to floating"
 
 # The saved file is what carries the mode from here: floating is not a tiled
-# layout, so Hyprland could never report it back.
+# layout, so Hyprland could never report it back. It still reports a tiled
+# layout underneath a floating workspace, so a toggle that trusted the
+# compositor here would cycle to floating again and never reach scrolling.
 toggle
-[[ $(saved_mode) == "floating" ]] || fail "scrolling cycles to floating" "saved: $(cat "$layout_file")"
-applied floating || fail "floating is applied immediately" "$(cat "$log_file")"
-pass "scrolling cycles to floating"
+[[ $(saved_mode) == "scrolling" ]] || fail "floating cycles to scrolling" "saved: $(cat "$layout_file")"
+applied scrolling || fail "scrolling is applied immediately" "$(cat "$log_file")"
+pass "floating cycles to scrolling"
 
-# Hyprland still reports a tiled layout underneath a floating workspace, so a
-# toggle that trusted the compositor here would cycle back to scrolling and skip
-# dwindle entirely. The apply matters as much as the file: without it the saved
-# mode says dwindle while the screen stays floating.
+# The apply matters as much as the file: without it the saved mode says dwindle
+# while the screen stays scrolling.
 toggle
-[[ ! -e $layout_file ]] || fail "floating cycles back to dwindle, the default, which the workspace follows again" "saved: $(cat "$layout_file")"
+[[ ! -e $layout_file ]] || fail "scrolling cycles back to dwindle, the default, which the workspace follows again" "saved: $(cat "$layout_file")"
 applied dwindle || fail "dwindle is applied immediately" "$(cat "$log_file")"
-pass "floating cycles back to dwindle"
+pass "scrolling cycles back to dwindle"
 
 # Super + Alt + L walks the same cycle the other way.
 toggle_back back
-[[ $(saved_mode) == "floating" ]] || fail "back from dwindle is floating" "saved: $(cat "$layout_file")"
+[[ $(saved_mode) == "scrolling" ]] || fail "back from dwindle is scrolling" "saved: $(cat "$layout_file")"
 toggle_back back
-[[ $(saved_mode) == "scrolling" ]] || fail "back from floating is scrolling" "saved: $(cat "$layout_file")"
+[[ $(saved_mode) == "floating" ]] || fail "back from scrolling is floating" "saved: $(cat "$layout_file")"
 toggle_back back
-[[ ! -e $layout_file ]] || fail "back from scrolling is dwindle, the default" "saved: $(cat "$layout_file")"
+[[ ! -e $layout_file ]] || fail "back from floating is dwindle, the default" "saved: $(cat "$layout_file")"
 if toggle_back sideways 2>/dev/null; then
   fail "an unknown direction is refused"
 fi
 [[ ! -e $layout_file ]] || fail "a refused direction changes nothing" "saved: $(cat "$layout_file")"
 pass "the layout cycles backwards too"
 
+# A named layout is gone to directly, as the dock's Layout menu asks, and one
+# the workspace already has applies nothing.
+toggle_back floating
+[[ $(saved_mode) == "floating" ]] || fail "a named layout is set directly" "saved: $(cat "$layout_file")"
+: >"$log_file"
+toggle_back floating
+if grep -q "eval o.workspace_mode" "$log_file"; then
+  fail "the layout a workspace already has is not applied again" "$(cat "$log_file")"
+fi
+toggle_back dwindle
+[[ ! -e $layout_file ]] || fail "a named layout that is the default is followed, not saved" "saved: $(cat "$layout_file")"
+pass "a named layout is set directly"
+
 # Cycling onto the default forgets the workspace's own layout, so it follows a
 # later change of the default too; any other layout is saved as its own.
 printf 'o.workspace_mode({ default = "floating" })\n' >"${layout_file%/*}/default.lua"
-printf 'o.workspace_mode({ workspace = "3", mode = "scrolling" })\n' >"$layout_file"
+printf 'o.workspace_mode({ workspace = "3", mode = "dwindle" })\n' >"$layout_file"
 : >"$log_file"
 toggle
 [[ ! -e $layout_file ]] || fail "cycling onto the default forgets the workspace's own layout" "saved: $(cat "$layout_file")"
 applied floating || fail "the default layout is still applied at once" "$(cat "$log_file")"
 toggle
-[[ $(saved_mode) == "dwindle" ]] || fail "cycling on from the default saves the next layout" "saved: $(cat "$layout_file" 2>&1)"
+[[ $(saved_mode) == "scrolling" ]] || fail "cycling on from the default saves the next layout" "saved: $(cat "$layout_file" 2>&1)"
 rm -f "${layout_file%/*}/default.lua"
 pass "a workspace cycled onto the default follows it again"
 
@@ -136,10 +149,10 @@ pass "a workspace cycled onto the default follows it again"
 : >"$log_file"
 printf 'hl.workspace_rule({ workspace = "3", layout = "scrolling" })\n' >"$layout_file"
 toggle HYPRCTL_TILED_LAYOUT=scrolling
-[[ $(saved_mode) == "floating" ]] ||
-  fail "a saved layout from before floating cycles on into floating" "saved: $(cat "$layout_file")"
-applied floating || fail "the mode after a legacy layout is applied" "$(cat "$log_file")"
-pass "a saved layout from before floating cycles on into floating"
+[[ ! -e $layout_file ]] ||
+  fail "a saved layout from before floating cycles on from the layout it named" "saved: $(cat "$layout_file")"
+applied dwindle || fail "the mode after a legacy layout is applied" "$(cat "$log_file")"
+pass "a saved layout from before floating cycles on from the layout it named"
 
 # A mode that did not apply must not be restored at the next login, and must not
 # be announced as though it had been.
@@ -164,7 +177,7 @@ printf 'not a directory\n' >"$blocked"
 : >"$log_file"
 : >"$notification_log"
 toggle XDG_STATE_HOME="$blocked" 2>/dev/null
-applied scrolling || fail "the mode is still applied when it cannot be saved" "$(cat "$log_file")"
+applied floating || fail "the mode is still applied when it cannot be saved" "$(cat "$log_file")"
 grep -q "could not be saved" "$notification_log" ||
   fail "a mode that could not be saved says so" "$(cat "$notification_log")"
 pass "a mode that applied but could not be saved says so"
@@ -194,8 +207,10 @@ pass "workspace layout toggle ignores broken hyprctl output"
 
 # A state home somewhere else has to work end to end: the shell writes there and
 # Hyprland loads from there. Saving to one place and restoring from another is a
-# mode that silently never comes back.
+# mode that silently never comes back. Two presses, past floating and on to
+# scrolling: a tiled layout the probe below reads back as a workspace rule.
 state_home="$tmpdir/state"
+toggle XDG_STATE_HOME="$state_home"
 toggle XDG_STATE_HOME="$state_home"
 [[ -f $state_home/omarchy/workspace-layouts/3.lua ]] ||
   fail "workspace layout toggle honours XDG_STATE_HOME"
@@ -227,6 +242,7 @@ hl = {
   get_active_workspace = function() return { id = 3 } end,
   get_config = function() end,
   config = function() end,
+  plugin = { load = function() end },
 }
 
 dofile(os.getenv("OMARCHY_PATH") .. "/default/hypr/bootstrap.lua")
@@ -253,7 +269,7 @@ local subscriptions = {}
 local queried = {}
 local all = {}
 local placed = {}
-local config = { ["input.follow_mouse"] = 1, ["general.resize_on_border"] = false, ["decoration.shadow.enabled"] = true }
+local config = { ["general.resize_on_border"] = false, ["decoration.shadow.enabled"] = true }
 
 local function window(address, options)
   options = options or {}
@@ -264,6 +280,8 @@ local function window(address, options)
     pinned = options.pinned or false,
     group = options.group,
     tags = {},
+    at = { x = 0, y = 0 },
+    size = { x = 1280, y = 720 },
     workspace = { id = options.workspace or 3 },
   }
 
@@ -642,6 +660,33 @@ local function asks_for_focus(target)
   settle()
 end
 
+-- A window opening: Hyprland creates it, fires window.open, then focuses it
+-- (or focuses it first if active fires before open).
+local function open(address, options)
+  local created = window(address, options)
+  if options and options.active_first then
+    active = created
+    emit("window.active", created)
+    emit("window.open", created)
+  else
+    emit("window.open", created)
+    active = created
+    emit("window.active", created)
+  end
+  settle()
+  return created
+end
+
+local function close(target)
+  emit("window.close", target)
+  table.remove(stack, index_of(target))
+  if active == target then
+    active = stack[#stack]
+    emit("window.active", active, 16384)
+    settle()
+  end
+end
+
 -- The maximized window has the focus when the mode starts watching, as it does
 -- after a reload.
 maximized = window("0xA", { fullscreen = 1 })
@@ -765,20 +810,67 @@ assert(not browser.allowed_over_fullscreen, "the dock left the browser over the 
 -- The portal's file picker the maximized window's app waits on belongs over
 -- it: a click on the maximized window leaves it there, and a click on the
 -- picker reaches it.
-local picker = window("0xC", { class = "xdg-desktop-portal-gtk", pid = 2 })
-click(picker)
+local picker = open("0xC", { class = "xdg-desktop-portal-gtk", pid = 2 })
 click(maximized)
 assert(picker.allowed_over_fullscreen, "a click on the maximized window hid the file picker over it")
 assert(index_of(picker) > index_of(maximized), "the file picker drawn over the maximized window was left under it")
 assert(click() == picker, "a click on the file picker over the maximized window went through it")
-table.remove(stack, index_of(picker))
+close(picker)
 
--- So does Omarchy's own file chooser, a process of its own.
-local chooser = window("0x11", { class = "folio-chooser", pid = 4 })
-click(chooser)
+-- So does Omarchy's own file chooser, a process of its own, even when focus
+-- reaches the chooser before Hyprland reports it opened.
+local chooser = open("0x11", { class = "folio-chooser", pid = 4, active_first = true })
+active = maximized
+emit("window.active", maximized)
+o.bring_forward("0xA")
+settle()
+assert(chooser.allowed_over_fullscreen, "selecting the maximized window from the dock hid its own file chooser")
 click(maximized)
 assert(chooser.allowed_over_fullscreen, "a click on the maximized window hid the file chooser over it")
-table.remove(stack, index_of(chooser))
+close(chooser)
+
+-- A chooser opened by another app over the maximized window does not belong to
+-- the maximized window: selecting the maximized window from the dock or
+-- clicking it sends both the other app and its chooser behind.
+local over_editor = open("0x12", { tags = { "omarchy-mode-floated" }, pid = 5 })
+local editor_chooser = open("0x13", { class = "folio-chooser", pid = 4 })
+active = maximized
+emit("window.active", maximized)
+o.bring_forward("0xA")
+settle()
+assert(not editor_chooser.allowed_over_fullscreen, "selecting the maximized window left another app's file chooser above it")
+assert(not over_editor.allowed_over_fullscreen, "selecting the maximized window left the other app above it")
+close(editor_chooser)
+
+-- Switching focus right before a chooser opens assigns it to the newly focused
+-- window rather than the one that had focus moments before.
+click(maximized)
+click(over_editor)
+local editor_portal = open("0x14", { class = "xdg-desktop-portal-gtk", pid = 2 })
+click(maximized)
+assert(not editor_portal.allowed_over_fullscreen, "clicking the maximized window left another app's portal picker above it")
+close(editor_portal)
+
+-- Even if the maximized window happens to share a PID with folio-chooser,
+-- another app's chooser still does not belong over it.
+maximized.pid = 4
+click(over_editor)
+local shared_pid_chooser = open("0x15", { class = "folio-chooser", pid = 4 })
+click(maximized)
+assert(not shared_pid_chooser.allowed_over_fullscreen, "a maximized window kept another app's chooser because of a matching pid")
+close(shared_pid_chooser)
+close(over_editor)
+maximized.pid = nil
+
+-- A chooser opened while nothing has focus, or reusing a closed chooser's
+-- address without an owner, stays behind a maximized window too.
+active = nil
+emit("window.active", nil)
+settle()
+local unowned_chooser = open("0x11", { class = "folio-chooser", pid = 4 })
+click(maximized)
+assert(not unowned_chooser.allowed_over_fullscreen, "a chooser without an owner stayed above the maximized window")
+close(unowned_chooser)
 
 -- So does a dialog of its own process.
 maximized.pid = 1
@@ -838,7 +930,7 @@ toggle
 pass "layout changes replace a single notification"
 
 # The notification calls dwindle tiling, as the menu and the bar do.
-printf 'o.workspace_mode({ workspace = "3", mode = "floating" })\n' >"$layout_file"
+printf 'o.workspace_mode({ workspace = "3", mode = "scrolling" })\n' >"$layout_file"
 : >"$notification_log"
 toggle
 grep -q "set to tiling" "$notification_log" && ! grep -q "dwindle" "$notification_log" ||
