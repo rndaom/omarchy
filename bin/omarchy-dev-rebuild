@@ -145,8 +145,27 @@ else
   build=$(mktemp -d)
 fi
 
+# Hyprland reloads when a config file changes, so moving the checkout under it
+# can load a config whose files are only partly there. The state is kept apart
+# from the package hooks', which run as root and may be paused at the same time.
+reload_guard() {
+  OMARCHY_HYPRLAND_RELOAD_GUARD_STATE_DIR="${XDG_RUNTIME_DIR:-/run/user/$UID}/omarchy-dev-rebuild/reload-guard" \
+    omarchy-hyprland-reload-guard "$1" >/dev/null 2>&1 || true
+}
+
+move_checkout() {
+  local status=0
+
+  reload_guard pause
+  git -C "$checkout" reset --quiet --keep "$1" || status=$?
+  reload_guard resume
+  return $status
+}
+
 keep_build=0
 cleanup() {
+  # Does nothing unless the move was interrupted.
+  reload_guard resume
   if (( ! keep_build )); then
     git -C "$checkout" worktree remove --force "$build" 2>/dev/null || rm -rf "$build"
   fi
@@ -325,7 +344,7 @@ built=$(git -C "$build" rev-parse HEAD)
 if git -C "$checkout" merge-base --is-ancestor "$upstream" HEAD &&
   git -C "$checkout" diff --quiet HEAD "$built"; then
   echo "The dev checkout is already up to date."
-elif reason=$(git -C "$checkout" reset --quiet --keep "$built" 2>&1); then
+elif reason=$(move_checkout "$built" 2>&1); then
   echo "Moved $branch to $(git -C "$checkout" log -1 --format='%h')."
 else
   alert "Kept $checkout as it was: changes there are in the way of the new build. ${reason%%$'\n'*}"

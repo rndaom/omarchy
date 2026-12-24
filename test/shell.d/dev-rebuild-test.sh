@@ -15,7 +15,11 @@ cat >"$test_tmp/bin/omarchy-notification-send" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >>"$HOME/notified"
 SH
-chmod +x "$test_tmp/bin/omarchy-notification-send"
+cat >"$test_tmp/bin/omarchy-hyprland-reload-guard" <<'SH'
+#!/bin/bash
+printf '%s %s\n' "$1" "$(git -C "$OMARCHY_PATH" rev-parse HEAD)" >>"$HOME/reload-guard"
+SH
+chmod +x "$test_tmp/bin/"*
 
 upstream="$test_tmp/upstream"
 checkout="$test_tmp/checkout"
@@ -54,6 +58,7 @@ newer_upstream() {
 }
 
 printf '# fixes\norigin/fix-b\norigin/landed\norigin/fix-c\norigin/fix-d\norigin/gone\n' >"$patches"
+before=$(git -C "$checkout" rev-parse HEAD)
 rebuild || fail "rebuild failed" "$(cat "$test_tmp/out")"
 [[ -f $checkout/b && $(cat "$checkout/shared") == "c" && $(cat "$checkout/a") == "two" ]] ||
   fail "the checkout is upstream with the listed branches merged" "$(cat "$test_tmp/out")"
@@ -62,6 +67,11 @@ grep -q "origin/fix-d: conflicts in shared" "$test_tmp/out" || fail "a conflicti
 grep -q "origin/fix-d origin/gone" "$HOME/notified" || fail "left-out branches are reported in a notification" "$(cat "$HOME/notified" 2>/dev/null)"
 [[ -z $(git -C "$checkout" worktree list | sed 1d) ]] || fail "the build worktree is removed"
 pass "a rebuild merges the listed branches onto upstream and leaves out what conflicts"
+
+# Hyprland must not reload while the files of its config are being replaced.
+[[ $(head -n 2 "$HOME/reload-guard") == "pause $before"$'\n'"resume $(git -C "$checkout" rev-parse HEAD)" ]] ||
+  fail "Hyprland reloads are paused before the checkout moves and resumed after" "$(cat "$HOME/reload-guard" 2>/dev/null)"
+pass "Hyprland reloads are paused while the checkout moves"
 
 # --resolve stops at the conflict in list order; the resolution is replayed once.
 rebuild --resolve origin/fix-d || fail "resolve failed" "$(cat "$test_tmp/out")"
