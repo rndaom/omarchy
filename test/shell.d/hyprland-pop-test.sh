@@ -124,6 +124,13 @@ moved = move_workspace({ low_window({ "pop" }) }, { id = 3 }, landscape)
 assert(#moved == 1 and moved[1].center == "address:0xabc", "a popped window carried along with its workspace is centered")
 assert(#move_workspace({ low_window() }, { id = -98, special = true }, landscape) == 0, "a special workspace's windows keep their positions")
 
+-- While no real monitor is left, Hyprland parks windows on a FALLBACK monitor; they stay put there and are placed once a real one returns.
+local fallback = { id = 9, name = "FALLBACK", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0 }
+local parked = low_window()
+assert(#move_workspace({ parked }, { id = 3 }, fallback) == 0, "a window parked on the FALLBACK monitor is left where it is")
+moved = move_workspace({ parked }, { id = 3 }, landscape)
+assert(#moved == 1 and moved[1].move.x == 1898 and moved[1].move.y == 1028, "a window brought back from FALLBACK to a real monitor is moved on screen")
+
 -- Closing a popped floating window removes its session geometry file.
 local runtime_dir = os.getenv("TEST_RUNTIME_DIR")
 local geom_dir = runtime_dir .. "/omarchy/windows/test-sig"

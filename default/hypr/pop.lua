@@ -46,6 +46,10 @@ local function keep_on_screen(window, moved_monitor)
     return
   end
 
+  -- Hyprland parks windows on a stand-in FALLBACK monitor when no real one is left,
+  -- and returns them to their place when the real monitor comes back.
+  if window.monitor.name == "FALLBACK" then return end
+
   local area = usable_area(window.monitor)
   -- A window coming back from the minimized windows' store stays on the same monitor
   -- when the store has moved there with it, out of sight all along.
