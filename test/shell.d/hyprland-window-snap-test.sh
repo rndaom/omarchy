@@ -137,16 +137,45 @@ local area = { x = 10, y = 34, w = 1900, h = 1036 }
 local gap = { x = 10, y = 10 }
 local edges = { border = 2, bar = 30 }
 for _, place in ipairs({ { -1, 0 }, { 1, 0 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }) do
-  local h, v = snap.place_of(snap.zone(area, place[1], place[2], gap, edges), area, gap, edges)
+  local h, v = snap.place_of(snap.zone(area, place[1], place[2], gap, edges), area, edges)
   check(h == place[1] and v == place[2], "a window filling " .. place[1] .. "," .. place[2] .. " is read back there")
 end
 local left = snap.zone(area, -1, 0, gap, edges)
 check(left.x + left.w + 2 + 10 + 2 == snap.zone(area, 1, 0, gap, edges).x, "two halves sit as far apart as two tiles")
-left.x = left.x + 20
-local h, v = snap.place_of(left, area, gap, edges)
-check(h == 0 and v == 0, "a window dragged out of its half is at its own size")
-' || fail "a window is read back as snapped only while it fills a half or a quarter"
-pass "a window is read back as snapped only while it fills a half or a quarter"
+left.w = left.w + 200
+local h, v, snapped = snap.place_of(left, area, edges)
+check(h == -1 and v == 0 and snapped, "a half resized by hand is still the left one")
+left.x, left.y = left.x + 20, left.y + 20
+h, v, snapped = snap.place_of(left, area, edges)
+check(h == 0 and v == 0 and not snapped, "a window dragged out of its half is at its own size")
+' || fail "a window is read back as snapped only while it stands in a half or a quarter"
+pass "a window is read back as snapped only while it stands in a half or a quarter"
+
+# The titlebar plugin knows which windows go without a titlebar, and what the
+# windows already snapped leave free.
+run_lua '
+local monitor = { name = "DP-1", x = 0, y = 0, width = 1920, height = 1080, scale = 1, transform = 0, reserved = { top = 24 } }
+local window = { address = "0xabc", floating = true, fullscreen = 0, workspace = { id = 1 }, monitor = monitor, tags = { "omarchy-floating-workspace" }, at = { x = 400, y = 300 }, size = { x = 900, y = 600 } }
+local other = { address = "0xdef", floating = true, fullscreen = 0, workspace = { id = 1 }, monitor = monitor, tags = { "omarchy-floating-workspace" }, at = { x = 100, y = 100 }, size = { x = 700, y = 500 } }
+drag_sizes = {}
+hl.plugin.hyprbars = {
+  set_drag_size = function(address, w, h) drag_sizes[address] = w and (w .. "x" .. h) or nil end,
+  frame = function(address) return 2, address == "0xabc" and 2 or 32, 2, 2 end,
+  snap_box = function(address, zone)
+    if zone == "bottom" then return 10, 557, 1900, 513 end
+    return 965, 34, 945, 1036, "0xdef", 10, 34, 945, 1036
+  end,
+}
+hl.get_windows = function() return { window, other } end
+hl.get_window = function(selector) return selector == "address:0xdef" and other or window end
+snap.snap_to("0xabc", "bottom")
+check(window.at.y == 559 and window.size.y == 509, "no room is left for a titlebar the window does not have")
+snap.snap_to("0xabc", "right-of-0xdef")
+check(window.at.x == 967 and window.size.x == 941, "the window takes the place beside the other")
+check(other.at.x == 12 and other.at.y == 66 and other.size.x == 941 and other.size.y == 1002, "the other window makes room, below its titlebar")
+check(drag_sizes["0xdef"] == "700x500", "the other window keeps its own size to come back to")
+' || fail "a window fills the box the titlebar plugin gives a place"
+pass "a window fills the box the titlebar plugin gives a place"
 
 run_lua '
 active = { floating = false, fullscreen = 0, workspace = { id = 2 }, monitor = {}, tags = {} }

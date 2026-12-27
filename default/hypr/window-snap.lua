@@ -6,8 +6,8 @@
 --
 -- Where a window stands is read back from where it is rather than remembered,
 -- so a window dragged out of its half is simply floating again, and one put in
--- a half by hand counts as snapped. Only the size to come back to is kept, in a
--- tag on the window, which a config reload leaves alone.
+-- a half by hand, or resized there, counts as snapped. Only the size to come
+-- back to is kept, in a tag on the window, which a config reload leaves alone.
 --
 -- Maximizing is a place like the others: the window stays an ordinary floating
 -- window and is given the whole screen. Hyprland's own maximize holds a single
@@ -135,8 +135,17 @@ local function work_area(monitor)
 end
 
 -- What Hyprland's position and size leave out: the border all around, and the
--- titlebar a floating workspace draws above the window.
+-- titlebar a floating workspace draws above the window. Some windows go without
+-- one, as an app that draws its own does, and only the plugin knows which.
 local function frame(window)
+  local bars = hl.plugin.hyprbars
+  if bars and bars.frame then
+    local left, top = bars.frame(window.address)
+    if left then
+      return { border = left, bar = top - left }
+    end
+  end
+
   local border = hl.get_config("general.border_size") or 0
   local bar = 0
 
@@ -175,20 +184,25 @@ function M.zone(area, h, v, gap, edges)
   }
 end
 
-local PLACES = { { -1, 0 }, { 1, 0 }, { -1, -1 }, { 1, -1 }, { -1, 1 }, { 1, 1 } }
-
--- Which half or quarter a window fills, or 0, 0 when it fills none of them.
-function M.place_of(box, area, gap, edges)
-  for _, place in ipairs(PLACES) do
-    local zone = M.zone(area, place[1], place[2], gap, edges)
-
-    if math.abs(box.x - zone.x) <= TOLERANCE and math.abs(box.y - zone.y) <= TOLERANCE
-      and math.abs(box.w - zone.w) <= TOLERANCE and math.abs(box.h - zone.h) <= TOLERANCE then
-      return place[1], place[2]
-    end
+-- Which side of the monitor a window is snapped to, h and v as above, and
+-- whether it is snapped at all. Two snapped windows can share a monitor
+-- unevenly, so it goes by the edges a window stands against: a snapped one has
+-- two or more of them.
+function M.place_of(box, area, edges)
+  local function at(a, b)
+    return math.abs(a - b) <= TOLERANCE and 1 or 0
   end
 
-  return 0, 0
+  local left = at(box.x - edges.border, area.x)
+  local right = at(box.x + box.w + edges.border, area.x + area.w)
+  local top = at(box.y - edges.border - edges.bar, area.y)
+  local bottom = at(box.y + box.h + edges.border, area.y + area.h)
+
+  if left + right + top + bottom < 2 then
+    return 0, 0, false
+  end
+
+  return right - left, bottom - top, true
 end
 
 -- Where an arrow takes a window from h, v. A maximized window is 0, -1 and one
@@ -407,8 +421,7 @@ local function fill(window, monitor, keep)
   leave_slot(window)
 
   local now = box_of(window)
-  local h, v = M.place_of(now, work_area(monitor), gaps_between(), frame(window))
-  local snapped = h ~= 0 or v ~= 0
+  local _, _, snapped = M.place_of(now, work_area(monitor), frame(window))
 
   before[window.address] = snapped and { box = now, monitor = monitor.name } or nil
   if keep and not snapped then
@@ -506,6 +519,54 @@ function M.unmaximize(window)
   end
 end
 
+local ZONES = {
+  left = { -1, 0 },
+  right = { 1, 0 },
+  ["top-left"] = { -1, -1 },
+  ["top-right"] = { 1, -1 },
+  ["bottom-left"] = { -1, 1 },
+  ["bottom-right"] = { 1, 1 },
+  -- The halves of a monitor standing upright.
+  top = { 0, -1 },
+  bottom = { 0, 1 },
+}
+
+-- The box a window takes at a place, and the window that makes room for it with
+-- its box, if one does. The titlebar plugin shows the place while a window is
+-- dragged there, so it says where that is: next to a window already snapped,
+-- the space that one leaves. Without it a place is always a half or a quarter.
+local function landing(window, zone, monitor)
+  local function inner(target, x, y, w, h)
+    local edges = frame(target)
+    return {
+      x = int(x + edges.border),
+      y = int(y + edges.border + edges.bar),
+      w = int(w - edges.border * 2),
+      h = int(h - edges.border * 2 - edges.bar),
+    }
+  end
+
+  local bars = hl.plugin.hyprbars
+  if bars and bars.snap_box then
+    local x, y, w, h, neighbor, nx, ny, nw, nh = bars.snap_box(window.address, zone, monitor.name)
+    if x then
+      local other = neighbor and hl.get_window("address:" .. neighbor)
+      return inner(window, x, y, w, h), other, other and inner(other, nx, ny, nw, nh)
+    end
+  end
+
+  local place = ZONES[zone]
+  return place and M.zone(work_area(monitor), place[1], place[2], gaps_between(), frame(window))
+end
+
+local function zone_name(h, v)
+  for name, place in pairs(ZONES) do
+    if place[1] == h and place[2] == v then
+      return name
+    end
+  end
+end
+
 snap = function(window, step, monitor)
   local area = work_area(monitor)
   local edges = frame(window)
@@ -520,10 +581,25 @@ snap = function(window, step, monitor)
     keep_size(window, nil)
     drag_size(window, nil)
   else
+    local box, neighbor, neighbor_box = landing(window, step.zone or zone_name(step.h, step.v), monitor)
+    if not box then
+      return
+    end
+
     release(window)
-    set_box(window, M.zone(area, step.h, step.v, gaps_between(), edges))
+    set_box(window, box)
     local kept = kept_size(window)
     drag_size(window, kept and kept.box)
+
+    if neighbor then
+      local _, _, snapped = M.place_of(box_of(neighbor), area, frame(neighbor))
+      if not snapped then
+        keep_size(neighbor, box_of(neighbor), monitor.name)
+      end
+      set_box(neighbor, neighbor_box)
+      kept = kept_size(neighbor)
+      drag_size(neighbor, kept and kept.box)
+    end
   end
 end
 
@@ -545,9 +621,13 @@ function M.snap(direction)
     end
 
     local monitor = window.monitor
-    local h, v = 0, -1
+    local h, v, snapped = 0, -1, true
     if (window.fullscreen or 0) ~= 1 and not M.maximized(window) then
-      h, v = M.place_of(box_of(window), work_area(monitor), gaps_between(), frame(window))
+      h, v, snapped = M.place_of(box_of(window), work_area(monitor), frame(window))
+      -- The arrows take the halves of a monitor standing upright as its own size.
+      if h == 0 then
+        v = 0
+      end
     end
 
     local step = M.next(h, v, direction)
@@ -556,7 +636,7 @@ function M.snap(direction)
     end
 
     -- Leaving its own size is the moment to keep it, to come back to.
-    if h == 0 and v == 0 and step.action ~= "minimize" then
+    if not snapped and step.action ~= "minimize" then
       keep_size(window, box_of(window), monitor.name)
     end
 
@@ -604,18 +684,6 @@ local function bring_to_front(address)
   end, { type = "oneshot", timeout = 1 })
 end
 
-local ZONES = {
-  left = { -1, 0 },
-  right = { 1, 0 },
-  ["top-left"] = { -1, -1 },
-  ["top-right"] = { 1, -1 },
-  ["bottom-left"] = { -1, 1 },
-  ["bottom-right"] = { 1, 1 },
-  -- The halves of a monitor standing upright.
-  top = { 0, -1 },
-  bottom = { 0, 1 },
-}
-
 -- Whether a window is the size of a half or a quarter, wherever it is: one
 -- dragged out of its half still is until it is resized.
 local function snapped_size(box, area, gap, edges)
@@ -631,9 +699,11 @@ end
 
 -- A window dropped on a monitor's edge or corner, named by the titlebar
 -- plugin's snap_command: left, right, top-left, top-right, bottom-left,
--- bottom-right, top, bottom or maximize. The monitor is the one under the
--- pointer: dropped at the edge between two monitors, most of the window can
--- hang over the other one, and Hyprland hands it that monitor's workspace.
+-- bottom-right, top, bottom or maximize; or on another window's edge, as
+-- left-of-, right-of-, above- or below- and its address. The monitor is the one
+-- under the pointer: dropped at the edge between two monitors, most of the
+-- window can hang over the other one, and Hyprland hands it that monitor's
+-- workspace.
 function M.snap_to(address, zone, monitor_name)
   local window
   for _, candidate in ipairs(hl.get_windows()) do
@@ -643,7 +713,8 @@ function M.snap_to(address, zone, monitor_name)
     end
   end
 
-  if not snappable(window) or (zone ~= "maximize" and not ZONES[zone]) then
+  local beside = zone:match("^left%-of%-0x") or zone:match("^right%-of%-0x") or zone:match("^above%-0x") or zone:match("^below%-0x")
+  if not snappable(window) or not (zone == "maximize" or ZONES[zone] or beside) then
     return
   end
 
@@ -666,7 +737,8 @@ function M.snap_to(address, zone, monitor_name)
 
   -- It was dragged from wherever it was, so only its size is kept, to come
   -- back to in the middle of its monitor.
-  if (window.fullscreen or 0) ~= 1 and not M.maximized(window)
+  local _, _, snapped = M.place_of(box_of(window), area, edges)
+  if (window.fullscreen or 0) ~= 1 and not M.maximized(window) and not snapped
     and not snapped_size(box_of(window), area, gaps_between(), edges) then
     keep_size(window, box_of(window))
   end
@@ -674,7 +746,7 @@ function M.snap_to(address, zone, monitor_name)
   if zone == "maximize" then
     snap(window, { action = "maximize" }, monitor)
   else
-    snap(window, { action = "snap", h = ZONES[zone][1], v = ZONES[zone][2] }, monitor)
+    snap(window, { action = "snap", zone = zone }, monitor)
   end
 
   bring_to_front(window.address)
